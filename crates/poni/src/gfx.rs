@@ -1009,6 +1009,12 @@ impl Gfx {
         }
     }
 
+    /// Window DWM can mirror. The GPU renderer draws in its visual window;
+    /// software draws directly in the island window.
+    pub fn mirror_source(&self) -> HWND {
+        self.visual.unwrap_or(self.hwnd)
+    }
+
     /// Drawing on the GPU path, but with Microsoft's software rasterizer
     /// (WARP or the Basic Render Driver): fine for correctness, not for timing.
     pub fn software_gpu(&self) -> bool {

@@ -379,7 +379,11 @@ pub enum Act {
 const HOVER: [(u32, &str); 3] = [(120, "Quick"), (220, "Normal"), (450, "Slow")];
 /// How long it stays open after the pointer leaves (ms).
 const CLOSE: [(u32, &str); 3] = [(0, "At once"), (400, "Short"), (1000, "Long")];
-const DISPLAYS: [(MonitorChoice, &str); 2] = [(MonitorChoice::Primary, "Main display"), (MonitorChoice::Cursor, "Under the pointer")];
+const DISPLAYS: [(MonitorChoice, &str); 3] = [
+    (MonitorChoice::Primary, "Main display"),
+    (MonitorChoice::Cursor, "Under the pointer"),
+    (MonitorChoice::Both, "Both monitors"),
+];
 const FULLSCREEN: [(bool, &str); 2] = [(true, "Hide"), (false, "Stay on top")];
 const SOUNDS: [(PrayerSound, &str); 3] = [(PrayerSound::Adzan, "Adzan"), (PrayerSound::Tone, "Tone"), (PrayerSound::Silent, "Silent")];
 /// Whose times and Hijri dates (the Prayer page's place picker has the same).
@@ -487,7 +491,7 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
             // The Mac's island goes where the notch is; the game readout is Windows'.
             let mut shows = Vec::new();
             if cfg!(windows) {
-                shows.push(item(Key::Display, "Display", Some("The screen the island hangs on"), Ctl::Choice(names(&DISPLAYS), chosen(&DISPLAYS, s.monitor))));
+                shows.push(item(Key::Display, "Display", Some("Choose one screen or mirror on both"), Ctl::Choice(names(&DISPLAYS), chosen(&DISPLAYS, s.monitor))));
             }
             shows.push(item(Key::Fullscreen, "In full-screen apps", Some("Games and videos that fill the screen"), Ctl::Choice(names(&FULLSCREEN), chosen(&FULLSCREEN, s.hide_in_fullscreen))));
             if cfg!(windows) {

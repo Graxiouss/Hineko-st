@@ -51,6 +51,8 @@ pub enum MonitorChoice {
     Primary,
     /// The monitor under the cursor when Poni starts.
     Cursor,
+    /// Show a synchronized copy on the other active monitor.
+    Both,
 }
 
 /// Bumped when defaults change in a way existing files should pick up.

@@ -159,7 +159,7 @@ pub fn main_entry() -> i32 {
 }
 
 fn run(selftest_dir: Option<String>) -> Result<i32> {
-    window::register_classes(island_wndproc, helper_wndproc)?;
+    window::register_classes(island_wndproc, helper_wndproc, mirror_wndproc)?;
     if let Err(e) = settings_host::register(settings_wndproc) {
         pwarn!("settings window: class not registered ({e})");
     }
@@ -287,14 +287,28 @@ unsafe extern "system" fn island_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
         return LRESULT(recorder_message(hwnd, wp, lp) as isize);
     }
     let mut deferred = Vec::new();
-    let res = with_app(|app| app.handle_island(msg, wp, lp, &mut deferred));
+    let res = with_app(|app| app.handle_island(hwnd, msg, wp, lp, &mut deferred));
+    for d in deferred {
+        run_deferred(d);
+    }
+
+    match res {
+        Some(Some(r)) => r,
+        Some(None) => DefWindowProcW(hwnd, msg, wp, lp),
+        None if note_missed(msg, wp, lp) => LRESULT(0),
+        None => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+unsafe extern "system" fn mirror_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let mut deferred = Vec::new();
+    let res = with_app(|app| app.handle_mirror(hwnd, msg, wp, lp, &mut deferred));
     for d in deferred {
         run_deferred(d);
     }
     match res {
         Some(Some(r)) => r,
         Some(None) => DefWindowProcW(hwnd, msg, wp, lp),
-        None if note_missed(msg, wp, lp) => LRESULT(0),
         None => DefWindowProcW(hwnd, msg, wp, lp),
     }
 }
@@ -369,11 +383,16 @@ pub struct App {
     input: Input,
     hits: Vec<Hit>,
     hovering: bool,
+    hover_hwnd: Option<HWND>,
     expanded: bool,
     drag_hover: bool,
     text_focus: bool,
     prev_foreground: HWND,
     monitor: MonitorInfo,
+    /// DWM's live, cropped copy of the island on the other active display.
+    mirror: Option<Mirror>,
+    mirror_checked: bool,
+    mirror_press: bool,
     /// The Settings window, while it is open.
     settings_win: Option<SettingsWindow>,
     clock: FrameClock,
@@ -566,6 +585,37 @@ struct Surface {
     h: i32,
 }
 
+struct Mirror {
+    hwnd: HWND,
+    monitor: MonitorInfo,
+    source: HWND,
+    thumbnail: isize,
+    source_rect: RECT,
+    dest: RECT,
+    shown: bool,
+    capture_excluded: bool,
+}
+
+fn mirror_source_point(source: RECT, destination: RECT, point: Point) -> Point {
+    let dw = (destination.right - destination.left).max(1) as f32;
+    let dh = (destination.bottom - destination.top).max(1) as f32;
+    let sw = (source.right - source.left).max(1) as f32;
+    let sh = (source.bottom - source.top).max(1) as f32;
+    Point::new(
+        source.left as f32 + point.x * sw / dw,
+        source.top as f32 + point.y * sh / dh,
+    )
+}
+
+impl Drop for Mirror {
+    fn drop(&mut self) {
+        window::unregister_thumbnail(self.thumbnail);
+        unsafe {
+            let _ = DestroyWindow(self.hwnd);
+        }
+    }
+}
+
 /// A press on the closed island: let go where it was, it opens the
 /// island; moved sideways first, it drags the island along the top edge.
 #[derive(Clone, Copy, Debug)]
@@ -666,11 +716,15 @@ impl App {
             input: Input::default(),
             hits: Vec::new(),
             hovering: false,
+            hover_hwnd: None,
             expanded: false,
             drag_hover: false,
             text_focus: false,
             prev_foreground: HWND::default(),
             monitor,
+            mirror: None,
+            mirror_checked: false,
+            mirror_press: false,
             settings_win: None,
             clock,
             sink,
@@ -816,6 +870,7 @@ impl App {
     fn shutdown(&mut self) -> i32 {
         self.save_now();
         self.settings_win = None;
+        self.mirror = None;
         // Stops the frame count's trace session (it would outlive Poni).
         self.frames = None;
         self.set_peek_hotkey(false);
@@ -1108,7 +1163,7 @@ impl App {
 
     // ------------------------------------------------------------ messages
 
-    fn handle_island(&mut self, msg: u32, wp: WPARAM, lp: LPARAM, deferred: &mut Vec<Deferred>) -> Option<LRESULT> {
+    fn handle_island(&mut self, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, deferred: &mut Vec<Deferred>) -> Option<LRESULT> {
         match msg {
             WM_APP_FRAME => {
                 // Clear `pending` after the frame so a slow frame can't keep the
@@ -1158,12 +1213,17 @@ impl App {
                     return Some(LRESULT(0));
                 }
                 self.input.mouse = Some(p);
+                if self.hover_hwnd != Some(hwnd) {
+                    self.hover_hwnd = Some(hwnd);
+                    unsafe {
+                        let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                        let _ = TrackMouseEvent(&mut tme);
+                    }
+                }
                 if !self.hovering {
                     self.hovering = true;
                     self.collapse_due = false;
                     unsafe {
-                        let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.hwnd, dwHoverTime: 0 };
-                        let _ = TrackMouseEvent(&mut tme);
                         let _ = KillTimer(self.hwnd, TIMER_COLLAPSE);
                     }
                     if !self.expanded && clock::mono() - self.left_at < REOPEN_S {
@@ -1179,10 +1239,17 @@ impl App {
                         self.arm_hover(p);
                     }
                 }
+
                 self.request_frame();
                 Some(LRESULT(0))
             }
             WM_MOUSELEAVE => {
+                if self.hover_hwnd == Some(hwnd) {
+                    self.hover_hwnd = None;
+                }
+                if self.cursor_over_any_island() {
+                    return Some(LRESULT(0));
+                }
                 self.hovering = false;
                 self.input.mouse = None;
                 self.cancel_hover();
@@ -1191,6 +1258,11 @@ impl App {
                 Some(LRESULT(0))
             }
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+                if hwnd != self.hwnd && !self.expanded {
+                    self.mirror_press = true;
+                    unsafe { SetCapture(hwnd) };
+                    return Some(LRESULT(0));
+                }
                 let p = self.mouse_dip(lp);
                 if self.over_shadow(p) {
                     // A press on the floating pill's shadow (software renderer): not the island.
@@ -1202,7 +1274,7 @@ impl App {
                 self.input.just_pressed = true;
                 self.input.press_pos = Some(p);
                 self.input.pressed_id = self.hit_at(p).map(|h| h.id);
-                unsafe { SetCapture(self.hwnd) };
+                unsafe { SetCapture(hwnd) };
                 if !self.expanded {
                     let inline = self.st.notice.as_ref().and_then(|n| n.inline).filter(|_| self.input.pressed_id == Some(wid("notice.act")));
                     if let Some(a) = inline {
@@ -1238,6 +1310,12 @@ impl App {
                 Some(LRESULT(0))
             }
             WM_LBUTTONUP => {
+                if hwnd != self.hwnd && std::mem::take(&mut self.mirror_press) {
+                    unsafe { let _ = ReleaseCapture(); }
+                    self.open_from_press();
+                    self.request_frame();
+                    return Some(LRESULT(0));
+                }
                 if pill::diorama::let_go(&self.st, clock::mono()) {
                     // The ball rolls on to its end; the island stays closed under the pointer.
                     self.input.pressed_id = None;
@@ -1278,15 +1356,18 @@ impl App {
                 Some(LRESULT(0))
             }
             WM_CAPTURECHANGED_ => {
+                if hwnd != self.hwnd {
+                    self.mirror_press = false;
+                }
                 // Capture taken by someone else mid-press: drop the stale press
                 // (a drag leaves the island where it got to).
-                if lp.0 != self.hwnd.0 as isize && self.grab.take().is_some_and(|g| g.moved) {
+                if lp.0 != hwnd.0 as isize && self.grab.take().is_some_and(|g| g.moved) {
                     self.dropped_island();
                 }
-                if lp.0 != self.hwnd.0 as isize && pill::diorama::let_go(&self.st, clock::mono()) {
+                if lp.0 != hwnd.0 as isize && pill::diorama::let_go(&self.st, clock::mono()) {
                     self.request_frame();
                 }
-                if lp.0 != self.hwnd.0 as isize && (self.input.down || self.input.pressed_id.is_some()) {
+                if lp.0 != hwnd.0 as isize && (self.input.down || self.input.pressed_id.is_some()) {
                     self.input.down = false;
                     self.input.pressed_id = None;
                     if !self.hovering {
@@ -1402,7 +1483,7 @@ impl App {
                 None
             }
             WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => {
-                self.refresh_monitor();
+                self.refresh_monitor(msg != WM_SETTINGCHANGE);
                 if msg == WM_SETTINGCHANGE {
                     self.glass.app_light = services::apps_use_light_theme();
                 }
@@ -1421,6 +1502,34 @@ impl App {
             }
             _ => None,
         }
+    }
+
+    fn handle_mirror(&mut self, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, deferred: &mut Vec<Deferred>) -> Option<LRESULT> {
+        let Some(mirror) = self.mirror.as_ref().filter(|m| m.hwnd == hwnd) else {
+            return None;
+        };
+        if msg == WM_NCHITTEST {
+            let mut p = POINT { x: (lp.0 & 0xffff) as u16 as i16 as i32, y: ((lp.0 >> 16) & 0xffff) as u16 as i16 as i32 };
+            unsafe { let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut p); }
+            let source = mirror_source_point(mirror.source_rect, mirror.dest, Point::new(p.x as f32, p.y as f32));
+            let source = Point::new(source.x / self.gfx.scale(), source.y / self.gfx.scale());
+            return Some(LRESULT(if self.hit_mask().contains(source) { HTCLIENT as isize } else { HTTRANSPARENT as isize }));
+        }
+        if msg == WM_MOUSELEAVE {
+            return self.handle_island(hwnd, msg, wp, lp, deferred);
+        }
+        if matches!(msg, WM_SETCURSOR | WM_MOUSEACTIVATE) {
+            return self.handle_island(hwnd, msg, wp, lp, deferred);
+        }
+        if !matches!(msg, WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP | WM_RBUTTONUP | WM_MOUSEWHEEL) {
+            return None;
+        }
+        let x = (lp.0 & 0xffff) as u16 as i16 as f32;
+        let y = ((lp.0 >> 16) & 0xffff) as u16 as i16 as f32;
+        let source = mirror_source_point(mirror.source_rect, mirror.dest, Point::new(x, y));
+        let (sx, sy) = (source.x, source.y);
+        let mapped = LPARAM(((((sy.round() as i32) & 0xffff) << 16) | ((sx.round() as i32) & 0xffff)) as isize);
+        self.handle_island(hwnd, msg, wp, mapped, deferred)
     }
 
     fn handle_helper(&mut self, msg: u32, wp: WPARAM, lp: LPARAM, deferred: &mut Vec<Deferred>) -> Option<LRESULT> {
@@ -1518,7 +1627,7 @@ impl App {
                 Some(LRESULT(0))
             }
             WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
-                self.refresh_monitor();
+                self.refresh_monitor(msg == WM_DISPLAYCHANGE);
                 None
             }
             _ => None,
@@ -2360,7 +2469,7 @@ impl App {
         if before.monitor != self.st.settings.monitor {
             self.monitor = window::pick_monitor(self.st.settings.monitor);
             self.set_dpi(self.monitor.dpi);
-            self.refresh_monitor();
+            self.refresh_monitor(true);
         } else if before.expanded_width != self.st.settings.expanded_width {
             self.layout_surface();
         }
@@ -2432,7 +2541,7 @@ impl App {
                             // The expanded width may have changed.
                             self.layout_surface();
                         }
-                        self.refresh_monitor();
+                        self.refresh_monitor(monitor_changed);
                     }
                     Err(e) => {
                         pwarn!("settings.json not reloaded: {e}");
@@ -3397,7 +3506,11 @@ impl App {
         self.maybe_schedule_collapse();
     }
 
-    fn refresh_monitor(&mut self) {
+    fn refresh_monitor(&mut self, displays_changed: bool) {
+        if displays_changed {
+            self.mirror = None;
+            self.mirror_checked = false;
+        }
         let m = match self.st.settings.monitor {
             MonitorChoice::Cursor => {
                 window::monitor_info(windows::Win32::Graphics::Gdi::HMONITOR(self.monitor.handle as *mut core::ffi::c_void))
@@ -3414,6 +3527,168 @@ impl App {
         // The refresh rate may have changed too (60 <-> 144 Hz).
         self.clock.set_monitor(m.handle);
         self.request_frame();
+    }
+
+    fn sync_mirror(&mut self, source_rect: RECT, visible: bool) {
+        if self.st.settings.monitor != MonitorChoice::Both {
+            self.mirror = None;
+            self.mirror_checked = false;
+            return;
+        }
+        let target = if let Some(existing) = self.mirror.as_ref() {
+            existing.monitor
+        } else if self.mirror_checked {
+            return;
+        } else {
+            self.mirror_checked = true;
+            let monitors = match window::monitors() {
+                Ok(monitors) => monitors,
+                Err(e) => {
+                    pwarn!("couldn't find the second display ({e})");
+                    return;
+                }
+            };
+            let Some(target) = monitors.into_iter().find(|m| m.handle != self.monitor.handle) else {
+                pwarn!("Both monitors selected, but no second display is active");
+                return;
+            };
+            target
+        };
+        let source = self.gfx.mirror_source();
+        if self.mirror.as_ref().is_some_and(|m| m.monitor.handle != target.handle) {
+            self.mirror = None;
+        }
+        if self.mirror.is_none() {
+            let hwnd = match window::create_mirror_window() {
+                Ok(hwnd) => hwnd,
+                Err(e) => {
+                    pwarn!("second-display island window failed: {e}");
+                    return;
+                }
+            };
+            let thumbnail = match window::register_thumbnail(hwnd, source) {
+                Ok(id) => id,
+                Err(e) => {
+                    pwarn!("second-display island mirror failed: {e}");
+                    unsafe { let _ = DestroyWindow(hwnd); }
+                    return;
+                }
+            };
+            self.mirror = Some(Mirror {
+                hwnd,
+                monitor: target,
+                source,
+                thumbnail,
+                source_rect: RECT::default(),
+                dest: RECT::default(),
+                shown: false,
+                capture_excluded: false,
+            });
+        }
+        let Some(mirror) = self.mirror.as_mut() else { return };
+        if mirror.source != source {
+            window::unregister_thumbnail(mirror.thumbnail);
+            match window::register_thumbnail(mirror.hwnd, source) {
+                Ok(id) => {
+                    mirror.source = source;
+                    mirror.thumbnail = id;
+                    mirror.source_rect = RECT::default();
+                }
+                Err(e) => {
+                    pwarn!("second-display island mirror failed: {e}");
+                    return;
+                }
+            }
+        }
+        let sw = (source_rect.right - source_rect.left).max(0);
+        let sh = (source_rect.bottom - source_rect.top).max(0);
+        if sw == 0 || sh == 0 {
+            self.hide_mirror();
+            return;
+        }
+        let target_w = target.rect.right - target.rect.left;
+        let target_h = target.rect.bottom - target.top();
+        let scale = (target.dpi as f32 / self.monitor.dpi as f32)
+            .min(target_w as f32 / sw as f32)
+            .min(target_h as f32 / sh as f32)
+            .max(0.1);
+        let (w, h) = ((sw as f32 * scale).round() as i32, (sh as f32 * scale).round() as i32);
+        let center_x = self.st.settings.island_x.map_or(target.center_x(), |f| {
+            target.rect.left + (f * target_w as f32).round() as i32
+        });
+        let x = (center_x - w / 2).clamp(target.rect.left, target.rect.right - w);
+        let y = (target.top() + (source_rect.top as f32 * scale).round() as i32).clamp(target.top(), target.rect.bottom - h);
+        let dest = RECT { left: x, top: y, right: x + w, bottom: y + h };
+        let show = visible;
+        if mirror.source_rect != source_rect || mirror.dest.right - mirror.dest.left != w || mirror.dest.bottom - mirror.dest.top != h || mirror.shown != show {
+            if let Err(e) = window::update_thumbnail(mirror.thumbnail, source_rect, w, h, show) {
+                pwarn!("second-display island update failed: {e}");
+            }
+        }
+        if mirror.dest != dest || mirror.shown != show {
+            if let Err(e) = unsafe {
+                SetWindowPos(
+                    mirror.hwnd,
+                    HWND_TOPMOST,
+                    x,
+                    y,
+                    w,
+                    h,
+                    SWP_NOACTIVATE | if show { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW },
+                )
+            } {
+                pwarn!("second-display island position failed: {e}");
+            }
+        }
+        let excluded = window::capture_excluded(self.hwnd);
+        if mirror.capture_excluded != excluded {
+            if !window::exclude_window_from_capture(mirror.hwnd, excluded) {
+                pwarn!("second-display island could not match the screen-capture setting");
+            }
+            mirror.capture_excluded = excluded;
+        }
+        mirror.source_rect = source_rect;
+        mirror.dest = dest;
+        mirror.shown = show;
+    }
+
+    fn hide_mirror(&mut self) {
+        if let Some(mirror) = self.mirror.as_mut().filter(|m| m.shown) {
+            if let Err(e) = window::update_thumbnail(
+                mirror.thumbnail,
+                mirror.source_rect,
+                mirror.dest.right - mirror.dest.left,
+                mirror.dest.bottom - mirror.dest.top,
+                false,
+            ) {
+                pwarn!("second-display island hide failed: {e}");
+            }
+            unsafe { let _ = ShowWindow(mirror.hwnd, SW_HIDE); }
+            mirror.shown = false;
+        }
+    }
+
+    fn cursor_over_any_island(&self) -> bool {
+        let mut cursor = POINT::default();
+        if unsafe { GetCursorPos(&mut cursor) }.is_err() {
+            return false;
+        }
+        let scale = self.gfx.scale();
+        let main = Point::new((cursor.x - self.surface.x) as f32 / scale, (cursor.y - self.surface.y) as f32 / scale);
+        if self.hit_mask().contains(main) {
+            return true;
+        }
+        let Some(mirror) = self.mirror.as_ref().filter(|m| m.shown) else { return false };
+        if cursor.x < mirror.dest.left || cursor.x >= mirror.dest.right || cursor.y < mirror.dest.top || cursor.y >= mirror.dest.bottom {
+            return false;
+        }
+        let source = mirror_source_point(
+            mirror.source_rect,
+            mirror.dest,
+            Point::new((cursor.x - mirror.dest.left) as f32, (cursor.y - mirror.dest.top) as f32),
+        );
+        let source = Point::new(source.x / scale, source.y / scale);
+        self.hit_mask().contains(source)
     }
 
     fn mouse_dip(&self, lp: LPARAM) -> Point {
@@ -3642,6 +3917,7 @@ impl App {
             // Glass stops copying the screen: nobody sees the island.
             let off = RECT::default();
             self.glass.sync(false, self.hwnd, &self.sink, self.monitor.handle, off, &mut self.gfx);
+            self.hide_mirror();
             self.refresh_time();
             self.tick();
             self.run_commands(deferred);
@@ -3971,6 +4247,7 @@ impl App {
             }
             self.gfx.set_shown(true);
         }
+        self.sync_mirror(canvas_px, !hidden_idle && !self.fullscreen_hidden);
 
         match focus {
             Some(true) => self.focus_text(),
@@ -5576,8 +5853,8 @@ impl App {
         let lp = LPARAM(((y << 16) | x) as isize);
         // Nothing a left press defers (the right button's menu is what does).
         let mut deferred = Vec::new();
-        self.handle_island(WM_LBUTTONDOWN, WPARAM(0), lp, &mut deferred);
-        self.handle_island(WM_LBUTTONUP, WPARAM(0), lp, &mut deferred);
+        self.handle_island(self.hwnd, WM_LBUTTONDOWN, WPARAM(0), lp, &mut deferred);
+        self.handle_island(self.hwnd, WM_LBUTTONUP, WPARAM(0), lp, &mut deferred);
         self.expanded
     }
 
@@ -5589,28 +5866,28 @@ impl App {
         let lp = |p: Point| LPARAM(((((p.y * s).round() as i32 & 0xffff) << 16) | ((p.x * s).round() as i32 & 0xffff)) as isize);
         let to = Point::new(p.x + dx, p.y);
         let mut deferred = Vec::new();
-        self.handle_island(WM_LBUTTONDOWN, WPARAM(0), lp(p), &mut deferred);
-        self.handle_island(WM_MOUSEMOVE, WPARAM(0x0001), lp(to), &mut deferred);
-        self.handle_island(WM_LBUTTONUP, WPARAM(0), lp(to), &mut deferred);
+        self.handle_island(self.hwnd, WM_LBUTTONDOWN, WPARAM(0), lp(p), &mut deferred);
+        self.handle_island(self.hwnd, WM_MOUSEMOVE, WPARAM(0x0001), lp(to), &mut deferred);
+        self.handle_island(self.hwnd, WM_LBUTTONUP, WPARAM(0), lp(to), &mut deferred);
         self.expanded
     }
 
     /// The left button goes down at `p` (window DIPs) and stays down.
     pub fn selftest_button_down(&mut self, p: Point) {
         let lp = self.selftest_lparam(p);
-        self.handle_island(WM_LBUTTONDOWN, WPARAM(0), lp, &mut Vec::new());
+        self.handle_island(self.hwnd, WM_LBUTTONDOWN, WPARAM(0), lp, &mut Vec::new());
     }
 
     /// The pointer moves to `p` with the left button down.
     pub fn selftest_move(&mut self, p: Point) {
         let lp = self.selftest_lparam(p);
-        self.handle_island(WM_MOUSEMOVE, WPARAM(0x0001), lp, &mut Vec::new());
+        self.handle_island(self.hwnd, WM_MOUSEMOVE, WPARAM(0x0001), lp, &mut Vec::new());
     }
 
     /// The left button comes up at `p`.
     pub fn selftest_button_up(&mut self, p: Point) {
         let lp = self.selftest_lparam(p);
-        self.handle_island(WM_LBUTTONUP, WPARAM(0), lp, &mut Vec::new());
+        self.handle_island(self.hwnd, WM_LBUTTONUP, WPARAM(0), lp, &mut Vec::new());
     }
 
     fn selftest_lparam(&self, p: Point) -> LPARAM {
@@ -5795,6 +6072,15 @@ mod tests {
     /// The pixel centre `over_shadow` tests for the pixel at (x, y) px.
     fn px_centre(x: i32, y: i32, s: f32) -> Point {
         pt((x as f32 + 0.5) / s, (y as f32 + 0.5) / s)
+    }
+
+    #[test]
+    fn mirror_input_maps_from_the_thumbnail_back_to_the_source_surface() {
+        let source = RECT { left: 10, top: 20, right: 110, bottom: 220 };
+        let destination = RECT { left: 200, top: 400, right: 400, bottom: 800 };
+        assert_eq!(mirror_source_point(source, destination, pt(0.0, 0.0)), pt(10.0, 20.0));
+        assert_eq!(mirror_source_point(source, destination, pt(100.0, 200.0)), pt(60.0, 120.0));
+        assert_eq!(mirror_source_point(source, destination, pt(200.0, 400.0)), pt(110.0, 220.0));
     }
 
     #[test]

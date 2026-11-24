@@ -22,6 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 pub const ISLAND_CLASS: PCWSTR = w!("Poni.Island");
 pub const HELPER_CLASS: PCWSTR = w!("Poni.Helper");
 pub const VISUAL_CLASS: PCWSTR = w!("Poni.Visual");
+pub const MIRROR_CLASS: PCWSTR = w!("Poni.Mirror");
 
 pub type WndProc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> windows::Win32::Foundation::LRESULT;
 
@@ -39,7 +40,7 @@ unsafe extern "system" fn visual_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
     }
 }
 
-pub fn register_classes(island_proc: WndProc, helper_proc: WndProc) -> Result<()> {
+pub fn register_classes(island_proc: WndProc, helper_proc: WndProc, mirror_proc: WndProc) -> Result<()> {
     unsafe {
         let hinst = GetModuleHandleW(None)?;
         let icon = LoadIconW(hinst, PCWSTR(1 as _)).unwrap_or_default();
@@ -76,6 +77,18 @@ pub fn register_classes(island_proc: WndProc, helper_proc: WndProc) -> Result<()
             ..Default::default()
         };
         if RegisterClassExW(&wc3) == 0 {
+            return Err(windows::core::Error::from_win32());
+        }
+        let wc4 = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(mirror_proc),
+            hInstance: hinst.into(),
+            hIcon: icon,
+            hCursor: cursor,
+            lpszClassName: MIRROR_CLASS,
+            ..Default::default()
+        };
+        if RegisterClassExW(&wc4) == 0 {
             return Err(windows::core::Error::from_win32());
         }
         Ok(())
@@ -137,6 +150,85 @@ pub fn create_visual_window(island: HWND) -> Result<HWND> {
         }
     }
     Ok(visual)
+}
+
+/// A clear, top-most destination for DWM's thumbnail of the island on a
+/// second display. It takes input only over the visible thumbnail.
+pub fn create_mirror_window() -> Result<HWND> {
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            MIRROR_CLASS,
+            w!("Poni mirror"),
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            None,
+            None,
+            GetModuleHandleW(None)?,
+            None,
+        )?
+    };
+    let margins = windows::Win32::UI::Controls::MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
+    if let Err(e) = unsafe { windows::Win32::Graphics::Dwm::DwmExtendFrameIntoClientArea(hwnd, &margins) } {
+        unsafe { let _ = DestroyWindow(hwnd); }
+        return Err(e);
+    }
+    Ok(hwnd)
+}
+
+/// All active displays, in Windows' enumeration order.
+pub fn monitors() -> Result<Vec<MonitorInfo>> {
+    unsafe extern "system" fn collect(mon: HMONITOR, _: windows::Win32::Graphics::Gdi::HDC, _: *mut RECT, data: LPARAM) -> windows::Win32::Foundation::BOOL {
+        let out = &mut *(data.0 as *mut Vec<MonitorInfo>);
+        if let Some(info) = monitor_info(mon) {
+            out.push(info);
+        }
+        windows::Win32::Foundation::BOOL(1)
+    }
+
+    let mut out = Vec::new();
+    if !unsafe { windows::Win32::Graphics::Gdi::EnumDisplayMonitors(None, None, Some(collect), LPARAM(&mut out as *mut _ as isize)) }.as_bool() {
+        return Err(windows::core::Error::from_win32());
+    }
+    Ok(out)
+}
+
+pub fn register_thumbnail(destination: HWND, source: HWND) -> Result<isize> {
+    unsafe { windows::Win32::Graphics::Dwm::DwmRegisterThumbnail(destination, source) }
+}
+
+pub fn update_thumbnail(id: isize, source: RECT, width: i32, height: i32, visible: bool) -> Result<()> {
+    use windows::Win32::Graphics::Dwm::{
+        DwmUpdateThumbnailProperties, DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_RECTSOURCE,
+        DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE,
+    };
+    let props = DWM_THUMBNAIL_PROPERTIES {
+        dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY | DWM_TNP_VISIBLE | DWM_TNP_SOURCECLIENTAREAONLY,
+        rcDestination: RECT { left: 0, top: 0, right: width, bottom: height },
+        rcSource: source,
+        opacity: 255,
+        fVisible: windows::Win32::Foundation::BOOL(visible as i32),
+        fSourceClientAreaOnly: windows::Win32::Foundation::BOOL(1),
+    };
+    unsafe { DwmUpdateThumbnailProperties(id, &props) }
+}
+
+pub fn unregister_thumbnail(id: isize) {
+    let _ = unsafe { windows::Win32::Graphics::Dwm::DwmUnregisterThumbnail(id) };
+}
+
+pub fn exclude_window_from_capture(hwnd: HWND, on: bool) -> bool {
+    let want = if on { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+    unsafe {
+        if SetWindowDisplayAffinity(hwnd, want).is_err() {
+            return false;
+        }
+        let mut got = 0u32;
+        GetWindowDisplayAffinity(hwnd, &mut got).is_ok() && got == want.0
+    }
 }
 
 /// Who wants the island left out of screen capture. The Glass theme does
@@ -328,6 +420,7 @@ pub fn pick_monitor(choice: MonitorChoice) -> MonitorInfo {
                 let _ = GetCursorPos(&mut p);
                 p
             }
+            MonitorChoice::Both => POINT { x: 0, y: 0 },
         };
         let hmon = MonitorFromPoint(point, MONITOR_DEFAULTTOPRIMARY);
         monitor_info(hmon).unwrap_or(MonitorInfo {
