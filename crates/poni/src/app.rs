@@ -389,7 +389,7 @@ pub struct App {
     text_focus: bool,
     prev_foreground: HWND,
     monitor: MonitorInfo,
-    /// DWM's live, cropped copy of the island on the other active display.
+    /// Independently rendered island on the other active display.
     mirror: Option<Mirror>,
     mirror_checked: bool,
     mirror_press: bool,
@@ -588,12 +588,34 @@ struct Surface {
 struct Mirror {
     hwnd: HWND,
     monitor: MonitorInfo,
-    source: HWND,
-    thumbnail: isize,
+    gfx: Gfx,
+    island: Island,
+    mode: Mode,
+    pending: Option<(Mode, Geom, bool, f64)>,
+    floating_target: bool,
+    surface: Surface,
+    cx: f32,
+    home_cx: f32,
+    scale: f32,
+    last_frame_t: f64,
+    prev_canvas_px: Option<RECT>,
+    hit_mask: HitMask,
+    animating: bool,
+    repaint: bool,
+    live: bool,
+    eq_live: bool,
     source_rect: RECT,
     dest: RECT,
     shown: bool,
     capture_excluded: bool,
+}
+
+impl Drop for Mirror {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyWindow(self.hwnd);
+        }
+    }
 }
 
 fn mirror_source_point(source: RECT, destination: RECT, point: Point) -> Point {
@@ -605,15 +627,6 @@ fn mirror_source_point(source: RECT, destination: RECT, point: Point) -> Point {
         source.left as f32 + point.x * sw / dw,
         source.top as f32 + point.y * sh / dh,
     )
-}
-
-impl Drop for Mirror {
-    fn drop(&mut self) {
-        window::unregister_thumbnail(self.thumbnail);
-        unsafe {
-            let _ = DestroyWindow(self.hwnd);
-        }
-    }
 }
 
 /// A press on the closed island: let go where it was, it opens the
@@ -1512,8 +1525,8 @@ impl App {
             let mut p = POINT { x: (lp.0 & 0xffff) as u16 as i16 as i32, y: ((lp.0 >> 16) & 0xffff) as u16 as i16 as i32 };
             unsafe { let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut p); }
             let source = mirror_source_point(mirror.source_rect, mirror.dest, Point::new(p.x as f32, p.y as f32));
-            let source = Point::new(source.x / self.gfx.scale(), source.y / self.gfx.scale());
-            return Some(LRESULT(if self.hit_mask().contains(source) { HTCLIENT as isize } else { HTTRANSPARENT as isize }));
+            let source = Point::new(source.x / mirror.scale, source.y / mirror.scale);
+            return Some(LRESULT(if mirror.hit_mask.contains(source) { HTCLIENT as isize } else { HTTRANSPARENT as isize }));
         }
         if msg == WM_MOUSELEAVE {
             return self.handle_island(hwnd, msg, wp, lp, deferred);
@@ -1527,7 +1540,9 @@ impl App {
         let x = (lp.0 & 0xffff) as u16 as i16 as f32;
         let y = ((lp.0 >> 16) & 0xffff) as u16 as i16 as f32;
         let source = mirror_source_point(mirror.source_rect, mirror.dest, Point::new(x, y));
-        let (sx, sy) = (source.x, source.y);
+        let main_scale = self.gfx.scale();
+        let main = Point::new((source.x / mirror.scale - mirror.cx + self.cx) * main_scale, source.y / mirror.scale * main_scale);
+        let (sx, sy) = (main.x, main.y);
         let mapped = LPARAM(((((sy.round() as i32) & 0xffff) << 16) | ((sx.round() as i32) & 0xffff)) as isize);
         self.handle_island(hwnd, msg, wp, mapped, deferred)
     }
@@ -3529,7 +3544,7 @@ impl App {
         self.request_frame();
     }
 
-    fn sync_mirror(&mut self, source_rect: RECT, visible: bool) {
+    fn sync_mirror(&mut self, _source_rect: RECT, visible: bool) {
         if self.st.settings.monitor != MonitorChoice::Both {
             self.mirror = None;
             self.mirror_checked = false;
@@ -3554,7 +3569,6 @@ impl App {
             };
             target
         };
-        let source = self.gfx.mirror_source();
         if self.mirror.as_ref().is_some_and(|m| m.monitor.handle != target.handle) {
             self.mirror = None;
         }
@@ -3566,19 +3580,39 @@ impl App {
                     return;
                 }
             };
-            let thumbnail = match window::register_thumbnail(hwnd, source) {
-                Ok(id) => id,
+            let scale = target.dpi as f32 / 96.0;
+            let gfx = match Gfx::new(target.dpi as f32, hwnd) {
+                // This window owns its pixels; the app's DComp visual is singular.
+                Ok(gfx) => gfx.software_only(),
                 Err(e) => {
-                    pwarn!("second-display island mirror failed: {e}");
+                    pwarn!("second-display island renderer failed: {e}");
                     unsafe { let _ = DestroyWindow(hwnd); }
                     return;
                 }
             };
+            let mode = activities::resting_mode(&self.st);
+            let mut island = Island::new(activities::geom(&mode, &self.st).scaled(activities::ui_scale(&mode, &self.st)));
+            let floating_target = pill::on(self.st.settings.theme);
+            island.set_floating(floating_target.then_some(pill::TOP_GAP));
             self.mirror = Some(Mirror {
                 hwnd,
                 monitor: target,
-                source,
-                thumbnail,
+                gfx,
+                island,
+                mode,
+                pending: None,
+                floating_target,
+                surface: Surface::default(),
+                cx: 0.0,
+                home_cx: 0.0,
+                scale,
+                last_frame_t: 0.0,
+                prev_canvas_px: None,
+                hit_mask: HitMask { rect: None, notch: None, pill: None },
+                animating: false,
+                repaint: false,
+                live: false,
+                eq_live: false,
                 source_rect: RECT::default(),
                 dest: RECT::default(),
                 shown: false,
@@ -3586,46 +3620,36 @@ impl App {
             });
         }
         let Some(mirror) = self.mirror.as_mut() else { return };
-        if mirror.source != source {
-            window::unregister_thumbnail(mirror.thumbnail);
-            match window::register_thumbnail(mirror.hwnd, source) {
-                Ok(id) => {
-                    mirror.source = source;
-                    mirror.thumbnail = id;
-                    mirror.source_rect = RECT::default();
-                }
-                Err(e) => {
-                    pwarn!("second-display island mirror failed: {e}");
-                    return;
-                }
-            }
-        }
-        let sw = (source_rect.right - source_rect.left).max(0);
-        let sh = (source_rect.bottom - source_rect.top).max(0);
-        if sw == 0 || sh == 0 {
-            self.hide_mirror();
-            return;
-        }
-        let target_w = target.rect.right - target.rect.left;
-        let target_h = target.rect.bottom - target.top();
-        let scale = (target.dpi as f32 / self.monitor.dpi as f32)
-            .min(target_w as f32 / sw as f32)
-            .min(target_h as f32 / sh as f32)
+        let target_w = (target.rect.right - target.rect.left).max(1);
+        let target_h = (target.rect.bottom - target.top()).max(1);
+        let logical_w = self.surface.w as f32 / self.gfx.scale();
+        let logical_h = self.surface.h as f32 / self.gfx.scale();
+        let scale = (target.dpi as f32 / 96.0)
+            .min(target_w as f32 / logical_w.max(1.0))
+            .min(target_h as f32 / logical_h.max(1.0))
             .max(0.1);
-        let (w, h) = ((sw as f32 * scale).round() as i32, (sh as f32 * scale).round() as i32);
+        mirror.scale = scale;
+        mirror.gfx.set_dpi(scale * 96.0);
+        let w = (logical_w * scale).ceil() as i32;
+        let h = (logical_h * scale).ceil() as i32;
         let center_x = self.st.settings.island_x.map_or(target.center_x(), |f| {
             target.rect.left + (f * target_w as f32).round() as i32
         });
-        let x = (center_x - w / 2).clamp(target.rect.left, target.rect.right - w);
-        let y = (target.top() + (source_rect.top as f32 * scale).round() as i32).clamp(target.top(), target.rect.bottom - h);
+        let x = (center_x - w / 2).clamp(target.rect.left, (target.rect.right - w).max(target.rect.left));
+        let y = target.top();
         let dest = RECT { left: x, top: y, right: x + w, bottom: y + h };
         let show = visible;
-        if mirror.source_rect != source_rect || mirror.dest.right - mirror.dest.left != w || mirror.dest.bottom - mirror.dest.top != h || mirror.shown != show {
-            if let Err(e) = window::update_thumbnail(mirror.thumbnail, source_rect, w, h, show) {
-                pwarn!("second-display island update failed: {e}");
+        let surface = Surface { x, y, w, h };
+        if mirror.surface.w != w || mirror.surface.h != h {
+            if let Err(e) = mirror.gfx.set_surface(w, h) {
+                pwarn!("second-display island surface failed: {e}");
+                return;
             }
+            mirror.prev_canvas_px = None;
         }
-        if mirror.dest != dest || mirror.shown != show {
+        mirror.home_cx = (center_x - x) as f32 / scale;
+        mirror.cx = mirror.home_cx;
+        if mirror.surface != surface || mirror.shown != show {
             if let Err(e) = unsafe {
                 SetWindowPos(
                     mirror.hwnd,
@@ -3647,24 +3671,33 @@ impl App {
             }
             mirror.capture_excluded = excluded;
         }
-        mirror.source_rect = source_rect;
+        mirror.source_rect = RECT { left: 0, top: 0, right: w, bottom: h };
         mirror.dest = dest;
         mirror.shown = show;
+        mirror.monitor = target;
+        mirror.surface = surface;
+        if show {
+            draw_mirror_frame(mirror, &mut self.st, self.expanded);
+        } else {
+            mirror.pending = None;
+            mirror.animating = false;
+            mirror.repaint = false;
+            mirror.live = false;
+            mirror.eq_live = false;
+            mirror.last_frame_t = 0.0;
+        }
     }
 
     fn hide_mirror(&mut self) {
         if let Some(mirror) = self.mirror.as_mut().filter(|m| m.shown) {
-            if let Err(e) = window::update_thumbnail(
-                mirror.thumbnail,
-                mirror.source_rect,
-                mirror.dest.right - mirror.dest.left,
-                mirror.dest.bottom - mirror.dest.top,
-                false,
-            ) {
-                pwarn!("second-display island hide failed: {e}");
-            }
             unsafe { let _ = ShowWindow(mirror.hwnd, SW_HIDE); }
             mirror.shown = false;
+            mirror.pending = None;
+            mirror.animating = false;
+            mirror.repaint = false;
+            mirror.live = false;
+            mirror.eq_live = false;
+            mirror.last_frame_t = 0.0;
         }
     }
 
@@ -3687,8 +3720,7 @@ impl App {
             mirror.dest,
             Point::new((cursor.x - mirror.dest.left) as f32, (cursor.y - mirror.dest.top) as f32),
         );
-        let source = Point::new(source.x / scale, source.y / scale);
-        self.hit_mask().contains(source)
+        mirror.hit_mask.contains(Point::new(source.x / mirror.scale, source.y / mirror.scale))
     }
 
     fn mouse_dip(&self, lp: LPARAM) -> Point {
@@ -4262,8 +4294,14 @@ impl App {
         // n-th refresh (the equalizer near 60 fps, a drifting progress bar
         // near 30) and pauses while the session is locked or the display off.
         let ambient_ok = !self.locked && !self.display_off;
-        let eq_live = ambient_ok && activities::is_live(&self.mode, &self.st);
-        let drift_live = ambient_ok && ui_live;
+        let mirror_pending = self.mirror.as_ref().is_some_and(|m| m.shown && m.pending.is_some());
+        let mirror_moving = self.mirror.as_ref().is_some_and(|m| {
+            m.shown && (mirror_pending || !m.island.settled() || m.animating || m.repaint)
+        });
+        let mirror_eq_live = ambient_ok && self.mirror.as_ref().is_some_and(|m| m.shown && m.eq_live);
+        let mirror_drift_live = ambient_ok && self.mirror.as_ref().is_some_and(|m| m.shown && m.live);
+        let eq_live = ambient_ok && (activities::is_live(&self.mode, &self.st) || mirror_eq_live);
+        let drift_live = ambient_ok && (ui_live || mirror_drift_live);
         self.glass_moving = glass_moving;
         let moving = !self.island.settled()
             || anim
@@ -4273,7 +4311,8 @@ impl App {
             || !self.st.cmds.is_empty()
             || self.outgoing.is_some()
             || self.page_anim.is_some()
-            || self.settings_moving();
+            || self.settings_moving()
+            || mirror_moving;
         // The display mode's rate, not the measured period: a divisor that
         // flips between 1 and 2 would be the uneven cadence it exists to avoid.
         let hz = self.clock.nominal_hz();
@@ -5931,6 +5970,111 @@ impl App {
     }
 }
 
+/// Keep the second display's rendering independent: share live app state, but
+/// omit transient HUDs/notices and let its own outline settle after a short
+/// delay. It draws only when the main frame clock is already awake.
+fn draw_mirror_frame(mirror: &mut Mirror, st: &mut AppState, expanded: bool) {
+    const MOTION_DELAY: f64 = 0.16;
+    const PHASE_OFFSET: f64 = 0.11;
+    let wall_now = clock::mono();
+    let now = wall_now + PHASE_OFFSET;
+    let target_mode = mirror_mode(st, expanded);
+    let target_geom = activities::geom(&target_mode, st).scaled(activities::ui_scale(&target_mode, st));
+    let target_floating = pill::on(st.settings.theme);
+    if target_mode != mirror.mode || target_geom != mirror.island.target() || target_floating != mirror.floating_target {
+        let changed = mirror.pending.is_none_or(|(m, g, f, _)| m != target_mode || g != target_geom || f != target_floating);
+        if changed {
+            mirror.pending = Some((target_mode, target_geom, target_floating, wall_now + MOTION_DELAY));
+        }
+    }
+    if let Some((mode, geom, floating, _)) = mirror.pending.filter(|(_, _, _, at)| wall_now >= *at) {
+        let new_content = activities::content_key(&mode) != activities::content_key(&mirror.mode);
+        mirror.island.set_target(geom, now, new_content);
+        mirror.island.set_floating(floating.then_some(pill::TOP_GAP));
+        mirror.mode = mode;
+        mirror.floating_target = floating;
+        mirror.pending = None;
+    }
+
+    let dt = if mirror.last_frame_t == 0.0 { 0.0 } else { (wall_now - mirror.last_frame_t).clamp(0.0, 0.05) as f32 };
+    mirror.last_frame_t = wall_now;
+    mirror.island.step(dt, now);
+    mirror.cx = mirror.home_cx;
+    let mode = mirror.mode;
+    let floating = mirror.island.floating();
+    let hidden_idle = mode == Mode::Idle && st.settings.idle_style == IdleStyle::Hidden;
+    let body = mirror.island.body_rect_at(mirror.cx);
+    let canvas_r = mirror.island.canvas_rect_at(mirror.cx);
+    let scale = mirror.scale;
+    let (sw, sh) = (mirror.surface.w, mirror.surface.h);
+    let canvas_px = px_rect(canvas_r, scale, 1, sw, sh);
+    let full = RECT { left: 0, top: 0, right: sw, bottom: sh };
+    let dirty = px_union(mirror.prev_canvas_px.unwrap_or(full), canvas_px);
+    mirror.prev_canvas_px = Some(canvas_px);
+    mirror.hit_mask = hit_mask_for(
+        &mirror.island,
+        mirror.cx,
+        expanded,
+        hidden_idle,
+        activities::ui_scale(&mode, st),
+    );
+    mirror.animating = false;
+    mirror.repaint = false;
+    mirror.live = false;
+    mirror.eq_live = activities::is_live(&mode, st);
+    mirror.gfx.set_look(crate::pill::look(st, false));
+    let old_now = st.now;
+    st.now = now;
+    let mut input = Input::default();
+    let mut hits = Vec::new();
+    match mirror.gfx.begin(dirty) {
+        Ok(mut canvas) => {
+            let geom = mirror.island.current();
+            let shoulder = SHOULDER * activities::ui_scale(&mode, st);
+            let border = Some(canvas.look().border);
+            if hidden_idle {
+                canvas.notch(body, geom.r, shoulder, Color::black(1.0 / 255.0), None);
+            } else if floating {
+                pill::shape::draw_body(&mut canvas, body, geom.r, palette::ISLAND, border);
+            } else {
+                canvas.notch(body, geom.r, shoulder, palette::ISLAND, border);
+            }
+            if !hidden_idle && !matches!(mode, Mode::Aside) {
+                let lay = match mode {
+                    Mode::Expanded(_) => {
+                        let target = mirror.island.target();
+                        Rect::new(body.center().x - target.w / 2.0, body.y, target.w, target.h)
+                    }
+                    _ => body,
+                };
+                let content_alpha = mirror.island.content_alpha();
+                let (repaint, animating, _, live) = canvas.with_alpha(content_alpha, |c| {
+                    draw_content(c, &mut input, &mut hits, st, mode, lay, body, None, now)
+                });
+                mirror.repaint = repaint;
+                mirror.animating = animating;
+                mirror.live = live;
+            }
+            drop(canvas);
+            if let Err(e) = mirror.gfx.end() {
+                pwarn!("second-display island draw failed: {e}");
+            }
+        }
+        Err(e) => pwarn!("second-display island frame failed: {e}"),
+    }
+    st.now = old_now;
+    let x = mirror.surface.x;
+    let y = mirror.surface.y;
+    if let Err(e) = mirror.gfx.present(x, y) {
+        pwarn!("second-display island present failed: {e}");
+    }
+
+}
+
+fn mirror_mode(st: &AppState, expanded: bool) -> Mode {
+    if expanded { Mode::Expanded(st.page) } else { activities::resting_mode(st) }
+}
+
 /// Oyen's orange in his theme, Diorama's own (which its day and night looks
 /// paint as theirs), Windows' accent colour otherwise.
 fn theme_accent(theme: Theme) -> Color {
@@ -6075,12 +6219,19 @@ mod tests {
     }
 
     #[test]
-    fn mirror_input_maps_from_the_thumbnail_back_to_the_source_surface() {
+    fn mirror_input_maps_to_its_rendered_surface() {
         let source = RECT { left: 10, top: 20, right: 110, bottom: 220 };
         let destination = RECT { left: 200, top: 400, right: 400, bottom: 800 };
         assert_eq!(mirror_source_point(source, destination, pt(0.0, 0.0)), pt(10.0, 20.0));
         assert_eq!(mirror_source_point(source, destination, pt(100.0, 200.0)), pt(60.0, 120.0));
         assert_eq!(mirror_source_point(source, destination, pt(200.0, 400.0)), pt(110.0, 220.0));
+    }
+
+    #[test]
+    fn mirror_mode_does_not_copy_transient_huds() {
+        let mut st = AppState::new(Settings::default(), Store::default());
+        st.hud = Some(crate::state::Hud { kind: HudKind::Volume { level: 0.5, muted: false }, until: 10.0 });
+        assert_eq!(mirror_mode(&st, false), Mode::Idle);
     }
 
     #[test]

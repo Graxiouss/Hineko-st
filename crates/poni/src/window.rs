@@ -152,12 +152,11 @@ pub fn create_visual_window(island: HWND) -> Result<HWND> {
     Ok(visual)
 }
 
-/// A clear, top-most destination for DWM's thumbnail of the island on a
-/// second display. It takes input only over the visible thumbnail.
+/// A separate, transparent render target for the island on a second display.
 pub fn create_mirror_window() -> Result<HWND> {
     let hwnd = unsafe {
         CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
             MIRROR_CLASS,
             w!("Poni mirror"),
             WS_POPUP,
@@ -171,11 +170,6 @@ pub fn create_mirror_window() -> Result<HWND> {
             None,
         )?
     };
-    let margins = windows::Win32::UI::Controls::MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
-    if let Err(e) = unsafe { windows::Win32::Graphics::Dwm::DwmExtendFrameIntoClientArea(hwnd, &margins) } {
-        unsafe { let _ = DestroyWindow(hwnd); }
-        return Err(e);
-    }
     Ok(hwnd)
 }
 
@@ -194,30 +188,6 @@ pub fn monitors() -> Result<Vec<MonitorInfo>> {
         return Err(windows::core::Error::from_win32());
     }
     Ok(out)
-}
-
-pub fn register_thumbnail(destination: HWND, source: HWND) -> Result<isize> {
-    unsafe { windows::Win32::Graphics::Dwm::DwmRegisterThumbnail(destination, source) }
-}
-
-pub fn update_thumbnail(id: isize, source: RECT, width: i32, height: i32, visible: bool) -> Result<()> {
-    use windows::Win32::Graphics::Dwm::{
-        DwmUpdateThumbnailProperties, DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_RECTSOURCE,
-        DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE,
-    };
-    let props = DWM_THUMBNAIL_PROPERTIES {
-        dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY | DWM_TNP_VISIBLE | DWM_TNP_SOURCECLIENTAREAONLY,
-        rcDestination: RECT { left: 0, top: 0, right: width, bottom: height },
-        rcSource: source,
-        opacity: 255,
-        fVisible: windows::Win32::Foundation::BOOL(visible as i32),
-        fSourceClientAreaOnly: windows::Win32::Foundation::BOOL(1),
-    };
-    unsafe { DwmUpdateThumbnailProperties(id, &props) }
-}
-
-pub fn unregister_thumbnail(id: isize) {
-    let _ = unsafe { windows::Win32::Graphics::Dwm::DwmUnregisterThumbnail(id) };
 }
 
 pub fn exclude_window_from_capture(hwnd: HWND, on: bool) -> bool {
