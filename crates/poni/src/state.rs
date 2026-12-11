@@ -104,6 +104,12 @@ pub struct PowerState {
     pub saver: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WirelessBattery {
+    pub name: String,
+    pub percent: Option<u8>,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SysStats {
     pub valid: bool,
@@ -770,6 +776,9 @@ pub struct AppState {
     pub pomodoro: Pomodoro,
     pub volume: VolumeState,
     pub power: PowerState,
+    /// Battery readings from connected Bluetooth peripherals.
+    pub wireless_batteries: Option<Vec<WirelessBattery>>,
+    pub wireless_battery_error: bool,
     pub hud: Option<Hud>,
     pub notice: Option<Notice>,
     pub stats: SysStats,
@@ -891,6 +900,8 @@ impl AppState {
             pomodoro,
             volume: VolumeState::default(),
             power: PowerState::default(),
+            wireless_batteries: None,
+            wireless_battery_error: false,
             hud: None,
             notice: None,
             stats: SysStats::default(),
@@ -945,6 +956,7 @@ impl AppState {
         let off = match st.page {
             PageKind::Script => !st.script_on(),
             PageKind::System => !st.system_on(),
+            PageKind::Wireless => !st.wireless_batteries_on(),
             PageKind::Health => !st.health_on(),
             PageKind::Stocks => !st.stocks_on(),
             PageKind::Caffeine => !st.caffeine_on(),
@@ -1008,6 +1020,11 @@ impl AppState {
     /// The System add-on is on: the System tab shows.
     pub fn system_on(&self) -> bool {
         self.addon(poni_core::addons::SYSTEM.id) == AddonStatus::Ready
+    }
+
+    /// Wireless battery monitoring is offered only on Windows.
+    pub fn wireless_batteries_on(&self) -> bool {
+        cfg!(windows) && self.addon(poni_core::addons::WIRELESS_BATTERIES.id) == AddonStatus::Ready
     }
 
     /// The Health add-on is on: the Health tab shows and the steps are asked for.

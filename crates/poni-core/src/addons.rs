@@ -1,4 +1,5 @@
-//! Add-ons: features that download only for the people who switch them on.
+//! Add-ons: optional features, with data downloaded only for the people who
+//! switch on features that need it.
 //!
 //! An add-on's code is part of the app and stays asleep while it is off. The
 //! switch downloads the add-on's files (data and sounds) from a pre-release
@@ -180,6 +181,18 @@ pub const SYSTEM: Addon = Addon {
     id: "system",
     title: "System",
     blurb: "Live CPU, GPU, memory, drives, network and power, and the apps using them.",
+    mac_blurb: None,
+    tag: "",
+    files: &[],
+    pro: false,
+};
+
+/// Wireless device batteries: readings from connected Bluetooth peripherals,
+/// refreshed only while its page is open.
+pub const WIRELESS_BATTERIES: Addon = Addon {
+    id: "wireless_batteries",
+    title: "Wireless batteries",
+    blurb: "Battery levels for connected Bluetooth devices.",
     mac_blurb: None,
     tag: "",
     files: &[],
@@ -373,7 +386,7 @@ pub const MEETING_NOTES: Addon = Addon {
 };
 
 /// Every add-on, in the order the Add-ons page lists them.
-pub const ALL: [&Addon; 12] = [&PRAYER_TIMES, &JAPANESE_READINGS, &SCRIPT_READER, &SYSTEM, &HEALTH, &STOCKS, &CAFFEINE, &SCREEN_RECORDER, &AI_USAGE, &MEETING_NOTES, &IELTS, &DOWNLOADER];
+pub const ALL: [&Addon; 13] = [&PRAYER_TIMES, &JAPANESE_READINGS, &SCRIPT_READER, &SYSTEM, &WIRELESS_BATTERIES, &HEALTH, &STOCKS, &CAFFEINE, &SCREEN_RECORDER, &AI_USAGE, &MEETING_NOTES, &IELTS, &DOWNLOADER];
 
 /// Whether Japanese readings switch themselves on for a song whose kanji went
 /// unread for want of them (`wants`): only while the person reads
@@ -606,7 +619,7 @@ mod tests {
     fn add_ons_are_listed_in_order_each_with_its_own_id() {
         // The Add-ons page's order: the free ones, then Studio Pro's.
         let ids: Vec<&str> = ALL.iter().map(|a| a.id).collect();
-        assert_eq!(ids, ["sholat", "ja", "script", "system", "health", "stocks", "caffeine", "recorder", "ai", "notes", "ielts", "downloader"]);
+        assert_eq!(ids, ["sholat", "ja", "script", "system", "wireless_batteries", "health", "stocks", "caffeine", "recorder", "ai", "notes", "ielts", "downloader"]);
         for (i, a) in ALL.iter().enumerate() {
             // The key in settings.json and the folder's name.
             assert!(!a.id.is_empty() && a.id.bytes().all(|b| b.is_ascii_lowercase()), "{}", a.id);

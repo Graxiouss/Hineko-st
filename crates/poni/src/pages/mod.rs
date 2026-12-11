@@ -31,6 +31,7 @@ pub mod system;
 pub mod tasks;
 pub mod today;
 pub mod usage;
+pub mod wireless;
 
 use crate::commands::Command;
 use crate::gfx::{TextStyle, Weight};
@@ -78,6 +79,8 @@ pub enum PageKind {
     Notes,
     /// The System add-on's page, while it is on ([`tabs`]).
     System,
+    /// Battery levels for connected Bluetooth peripherals, while switched on.
+    Wireless,
     /// The teleprompter: a script read under the webcam.
     Script,
     /// Screen recording with Oyenza Studio Recorder, while its add-on is on
@@ -104,7 +107,7 @@ pub enum PageKind {
 impl PageKind {
     /// The island's pages in navigation order; Oyenza remains addressable
     /// internally but no longer appears in the tab row.
-    pub const ALL: [PageKind; 20] = [
+    pub const ALL: [PageKind; 21] = [
         PageKind::Media,
         PageKind::Today,
         PageKind::Shelf,
@@ -116,6 +119,7 @@ impl PageKind {
         PageKind::Ielts,
         PageKind::Notes,
         PageKind::System,
+        PageKind::Wireless,
         PageKind::Script,
         PageKind::Record,
         PageKind::Prayer,
@@ -139,6 +143,7 @@ impl PageKind {
             PageKind::Tasks => "tasks",
             PageKind::Today => "today",
             PageKind::System => "system",
+            PageKind::Wireless => "wireless",
             PageKind::Script => "script",
             PageKind::Record => "record",
             PageKind::Oyenza => "oyenza",
@@ -170,6 +175,7 @@ impl PageKind {
             PageKind::Tasks => "Tasks",
             PageKind::Today => "Today",
             PageKind::System => "System",
+            PageKind::Wireless => "Wireless",
             PageKind::Script => "Script",
             PageKind::Record => "Record",
             PageKind::Oyenza => "Oyenza",
@@ -195,6 +201,7 @@ impl PageKind {
             PageKind::Tasks => Icon::ListChecks,
             PageKind::Today => Icon::Calendar,
             PageKind::System => Icon::Gauge,
+            PageKind::Wireless => Icon::Battery,
             PageKind::Script => Icon::Script,
             PageKind::Record => Icon::Recorder,
             PageKind::Oyenza => Icon::Wallet,
@@ -275,6 +282,7 @@ fn row(st: &AppState, open: Option<PageKind>) -> Vec<PageKind> {
             PageKind::Notes => st.notes_on(),
             PageKind::Ai => st.ai_usage_on(),
             PageKind::System => st.system_on(),
+            PageKind::Wireless => cfg!(windows) && st.wireless_batteries_on(),
             PageKind::Prayer => st.prayer_on(),
             PageKind::Script => st.script_on(),
             PageKind::Stocks => st.stocks_on(),
@@ -308,6 +316,7 @@ pub fn content_height(p: PageKind, st: &AppState) -> f32 {
         PageKind::Tasks => tasks::height(st),
         PageKind::Today => today::height(st),
         PageKind::System => system::height(st),
+        PageKind::Wireless => wireless::height(st),
         PageKind::Script => script::height(st),
         PageKind::Record => record::height(st),
         PageKind::Oyenza => oyenza::height(st),
@@ -451,6 +460,7 @@ pub(crate) fn draw_page(ui: &mut Ui, st: &mut AppState, area: Rect, page: PageKi
         PageKind::Tasks => tasks::draw(ui, st, area),
         PageKind::Today => today::draw(ui, st, area),
         PageKind::System => system::draw(ui, st, area),
+        PageKind::Wireless => wireless::draw(ui, st, area),
         PageKind::Script => script::draw(ui, st, area),
         PageKind::Record => record::draw(ui, st, area),
         PageKind::Oyenza => oyenza::draw(ui, st, area),
@@ -900,6 +910,17 @@ mod tests {
             settings.set_addon(addon.id, true);
             assert_eq!(AppState::new(settings, store).page, page);
         }
+    }
+
+    #[test]
+    fn wireless_batteries_tab_is_gated_by_its_add_on_and_platform() {
+        let mut st = state();
+        assert!(!tabs(&st).contains(&PageKind::Wireless));
+        st.settings.set_addon(poni_core::addons::WIRELESS_BATTERIES.id, true);
+        st.addons.insert(poni_core::addons::WIRELESS_BATTERIES.id, poni_core::addons::Status::Ready);
+        assert_eq!(tabs(&st).contains(&PageKind::Wireless), cfg!(windows));
+        assert_eq!(PageKind::from_key("wireless"), PageKind::Wireless);
+        assert!(content_height(PageKind::Wireless, &st) <= content_height(PageKind::System, &st));
     }
 
     #[test]

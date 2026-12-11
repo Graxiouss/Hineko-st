@@ -191,6 +191,14 @@ impl Services {
         }
     }
 
+    pub fn watch_batteries(&self, on: bool) -> bool {
+        if let Some(b) = &self._bluetooth {
+            b.watch_batteries(on)
+        } else {
+            false
+        }
+    }
+
     pub fn oyenza(&self, c: OyenzaCmd) {
         if let Some(o) = &self.oyenza {
             o.send(c);

@@ -1858,6 +1858,8 @@ impl App {
                     self.st.show_hud(HudKind::Bluetooth { name, connected, battery, audio }, 2.6);
                 }
             }
+            AppEvent::WirelessBatteries(_) => {}
+            AppEvent::WirelessBatteriesUnavailable => {}
             AppEvent::Fullscreen(on) => {
                 self.front_full_screen = on;
                 self.apply_fullscreen();
@@ -3655,6 +3657,7 @@ impl App {
         let gone = match self.st.page {
             PageKind::Prayer => !self.st.prayer_on(),
             PageKind::System => !self.st.system_on(),
+            PageKind::Wireless => !self.st.wireless_batteries_on(),
             PageKind::Health => !self.st.health_on(),
             PageKind::Stocks => !self.st.stocks_on(),
             PageKind::Caffeine => !self.st.caffeine_on(),

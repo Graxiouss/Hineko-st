@@ -56,6 +56,8 @@ pub enum MenuCmd {
     ToggleIdleStyle(IdleStyle),
     SetTheme(Theme),
     ToggleSystemHistory,
+    ToggleWirelessBatteries,
+    OpenWirelessBatteries,
     ToggleLyrics,
     TogglePronunciation,
     /// true: hide in full-screen apps; false: stay on top of them.
@@ -173,6 +175,24 @@ pub fn menu_items(s: &Settings, pinned: bool, oyenza: &OyenzaLink, recorder: boo
     if s.system_on() {
         let at = items.iter().position(|i| matches!(i, MenuItem::Item { cmd: MenuCmd::ToggleSounds, .. })).unwrap_or(items.len());
         items.insert(at, item("Keep System page history", MenuCmd::ToggleSystemHistory, s.system_history));
+    }
+    if cfg!(windows) {
+        let at = items
+            .iter()
+            .position(|i| matches!(i, MenuItem::Item { cmd: MenuCmd::ToggleSounds, .. }))
+            .map_or(items.len(), |i| i + 1);
+        let battery_items = if s.addon_on(poni_core::addons::WIRELESS_BATTERIES.id) {
+            vec![
+                item("Open on the island", MenuCmd::OpenWirelessBatteries, false),
+                item("Turn off", MenuCmd::ToggleWirelessBatteries, false),
+            ]
+        } else {
+            vec![item("Turn on", MenuCmd::ToggleWirelessBatteries, false)]
+        };
+        items.insert(
+            at,
+            MenuItem::Sub { label: "Wireless device batteries".into(), items: battery_items },
+        );
     }
     // Only once the separate recorder app is installed: until then the
     // island doesn't mention recording at all.
@@ -375,6 +395,44 @@ mod tests {
         // Right above Sounds, where it always was.
         let items = menu_items(&s, false, &OyenzaLink::Off, false, UpdateLine::None);
         assert!(matches!(&items[at + 1], MenuItem::Item { cmd: MenuCmd::ToggleSounds, .. }));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wireless_batteries_menu_actions_follow_the_add_on_switch() {
+        let line = |settings: &Settings| {
+            menu_items(settings, false, &OyenzaLink::Off, false, UpdateLine::None)
+                .into_iter()
+                .find_map(|item| match item {
+                    MenuItem::Sub { label, items } if label == "Wireless device batteries" => {
+                        let actions = items
+                            .into_iter()
+                            .filter_map(|item| match item {
+                                MenuItem::Item { label, cmd, .. } => Some((label, cmd)),
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>();
+                        Some((label, actions))
+                    }
+                    _ => None,
+                })
+        };
+        assert_eq!(
+            line(&Settings::default()),
+            Some(("Wireless device batteries".into(), vec![("Turn on".into(), MenuCmd::ToggleWirelessBatteries)]))
+        );
+        let mut settings = Settings::default();
+        settings.set_addon(poni_core::addons::WIRELESS_BATTERIES.id, true);
+        assert_eq!(
+            line(&settings),
+            Some((
+                "Wireless device batteries".into(),
+                vec![
+                    ("Open on the island".into(), MenuCmd::OpenWirelessBatteries),
+                    ("Turn off".into(), MenuCmd::ToggleWirelessBatteries),
+                ],
+            ))
+        );
     }
 
     #[test]

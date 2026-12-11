@@ -181,6 +181,7 @@ fn run(selftest_dir: Option<String>) -> Result<i32> {
             pinfo!("settings: wrote back migrated / out-of-range values (v{})", settings.settings_version);
         }
     }
+
     let (store, d_out): (Store, _) = load_json(&paths::store_path());
     if let Some(m) = d_out.message() {
         pwarn!("data: {m}");
@@ -486,6 +487,8 @@ pub struct App {
     oyenza_watch: bool,
     /// The Stocks page was on screen at the last look (`set_stocks_watch`).
     stocks_open: bool,
+    /// The Wireless page's battery reader was last told whether it is open.
+    wireless_open: bool,
     /// The Today page is on screen: the worker asks for the day (`services::oyenza`).
     today_watch: bool,
     /// What the AI tab's worker was last told (`set_usage_watch`).
@@ -784,6 +787,7 @@ impl App {
             sysmon_rest: poni_core::sysmon::Rest::default(),
             oyenza_watch: false,
             stocks_open: false,
+            wireless_open: false,
             today_watch: false,
             usage_watch: services::usage::Watch::default(),
             frames: None,
@@ -2131,6 +2135,28 @@ impl App {
         }
     }
 
+    fn set_wireless_watch(&mut self, open: bool) {
+        let watch = open
+            && self.st.wireless_batteries_on()
+            && !self.locked
+            && !self.display_off
+            && !self.st.power.saver
+            && self.selftest.is_none();
+        if watch == self.wireless_open {
+            return;
+        }
+        self.wireless_open = watch;
+        if let Some(s) = self.services.as_ref() {
+            if watch && !s.watch_batteries(true) {
+                self.st.wireless_battery_error = true;
+            } else if !watch {
+                s.watch_batteries(false);
+            }
+        } else if watch {
+            self.st.wireless_battery_error = true;
+        }
+    }
+
     fn tell_oyenza_activity(&self) {
         if let Some(s) = self.services.as_ref() {
             s.oyenza_activity(self.oyenza_activity());
@@ -2420,7 +2446,7 @@ impl App {
         if before.addon_on(downloader_id) && !self.st.settings.addon_on(downloader_id) {
             self.downloads_off();
         }
-        // An add-on switched on downloads its files; off deletes them.
+        // Add-ons with files download them on switch-on; switch-off removes them.
         for a in poni_core::addons::ALL {
             let on = self.st.settings.addon_on(a.id);
             if before.addon_on(a.id) != on {
@@ -2504,6 +2530,7 @@ impl App {
                 self.st.system.clear();
             }
         }
+        self.set_wireless_watch(self.mode == Mode::Expanded(PageKind::Wireless));
     }
 
     fn on_menu(&mut self, cmd: tray::MenuCmd) {
@@ -2514,6 +2541,20 @@ impl App {
             ToggleIdleStyle(style) => s.idle_style = style,
             SetTheme(theme) => s.theme = theme,
             ToggleSystemHistory => s.system_history = !s.system_history,
+            ToggleWirelessBatteries => {
+                let on = !s.addon_on(poni_core::addons::WIRELESS_BATTERIES.id);
+                s.set_addon(poni_core::addons::WIRELESS_BATTERIES.id, on);
+                if on {
+                    self.set_page(PageKind::Wireless);
+                    self.expand();
+                } else if self.st.page == PageKind::Wireless {
+                    self.set_page(PageKind::Addons);
+                }
+            }
+            OpenWirelessBatteries => {
+                self.set_page(PageKind::Wireless);
+                self.expand();
+            }
             ToggleLyrics => s.lyrics = !s.lyrics,
             TogglePronunciation => s.lyrics_pronunciation = !s.lyrics_pronunciation,
             SetHideFullscreen(hide) => s.hide_in_fullscreen = hide,
@@ -2711,6 +2752,11 @@ impl App {
                     self.st.show_hud(HudKind::Bluetooth { name, connected, battery, audio }, 2.6);
                 }
             }
+            AppEvent::WirelessBatteries(readings) => {
+                self.st.wireless_battery_error = false;
+                self.st.wireless_batteries = Some(readings);
+            }
+            AppEvent::WirelessBatteriesUnavailable => self.st.wireless_battery_error = true,
             AppEvent::Fullscreen(on) => {
                 self.fullscreen_on = on;
                 // The readout and its peeks first, then whether the island shows.
@@ -2969,6 +3015,7 @@ impl App {
             }
             self.set_stats(false);
             self.set_sysmon(false);
+            self.set_wireless_watch(false);
             // Oyen arrives in his tab again at the next opening.
             self.st.ui.oyen_tab = None;
             // Sums shown in the Oyenza tab hide again, and it opens on Today next time.
@@ -3106,6 +3153,7 @@ impl App {
             return;
         }
         self.sysmon_rest = rest;
+        self.set_wireless_watch(self.mode == Mode::Expanded(PageKind::Wireless));
         if let Some(s) = &self.sysmon {
             s.rest(rest);
         }
@@ -3926,6 +3974,7 @@ impl App {
         let gone = match self.st.page {
             PageKind::Prayer => !self.st.prayer_on(),
             PageKind::System => !self.st.system_on(),
+            PageKind::Wireless => !self.st.wireless_batteries_on(),
             PageKind::Health => !self.st.health_on(),
             PageKind::Stocks => !self.st.stocks_on(),
             PageKind::Caffeine => !self.st.caffeine_on(),
@@ -4035,6 +4084,7 @@ impl App {
         // Today's tiles need the readings only while they show (signed out it has the sign-in card, signed in the day).
         self.set_stats(self.mode == Mode::Expanded(PageKind::Today) && pages::today::shows_tiles(&self.st));
         self.set_sysmon(self.mode == Mode::Expanded(PageKind::System));
+        self.set_wireless_watch(self.mode == Mode::Expanded(PageKind::Wireless));
         self.set_oyenza_watch(self.mode == Mode::Expanded(PageKind::Oyenza));
         self.set_today_watch(self.mode == Mode::Expanded(PageKind::Today));
         self.set_stocks_watch();
@@ -5101,6 +5151,7 @@ impl App {
             }
             self.set_stats(p == PageKind::Today && self.expanded);
             self.set_sysmon(p == PageKind::System && self.expanded);
+            self.set_wireless_watch(p == PageKind::Wireless && self.expanded);
             if self.text_focus {
                 self.blur_text();
             }

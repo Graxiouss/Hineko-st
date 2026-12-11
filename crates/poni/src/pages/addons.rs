@@ -77,6 +77,7 @@ fn rows(st: &AppState) -> Vec<&'static Addon> {
         .copied()
         .filter(|a| a.id != addons::SCREEN_RECORDER.id || st.recorder_ready())
         .filter(|a| a.id != addons::DOWNLOADER.id || st.downloader_offered)
+        .filter(|a| a.id != addons::WIRELESS_BATTERIES.id || cfg!(windows))
         .collect()
 }
 
@@ -130,6 +131,7 @@ fn icon(a: &Addon) -> Icon {
         "ja" => Icon::Lyrics,
         "script" => Icon::Script,
         "system" => Icon::Gauge,
+        "wireless_batteries" => Icon::Battery,
         "health" => Icon::Steps,
         "stocks" => Icon::Stocks,
         "caffeine" => Icon::Coffee,

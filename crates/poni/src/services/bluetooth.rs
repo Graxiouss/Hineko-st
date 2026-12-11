@@ -1,4 +1,4 @@
-//! Bluetooth connect/disconnect pop-ups with battery level.
+//! Bluetooth connect/disconnect pop-ups and on-demand peripheral battery levels.
 //!
 //! Two WinRT `DeviceWatcher`s (classic and LE association endpoints, filtered
 //! to devices that are paired with this PC and connected) feed one worker
@@ -18,8 +18,8 @@
 //!   LE) with bounded waits, so a slow device delays its pop-up by at most
 //!   ~2.5 s and a failed lookup just means no battery badge.
 //!
-//! Idle cost: the worker sleeps in a blocking `recv` (with a timeout only
-//! while a change is settling or a watcher restart is due); nothing polls.
+//! The worker sleeps in a blocking `recv` except while changes settle,
+//! watchers restart, or the Wireless page asks for its minute-spaced refresh.
 
 use crate::events::{AppEvent, EventSink};
 use std::collections::HashMap;
@@ -50,6 +50,7 @@ const PNP_TIMEOUT: Duration = Duration::from_millis(1500);
 const GATT_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long `Drop` waits for the worker before detaching it.
 const STOP_TIMEOUT: Duration = Duration::from_millis(1000);
+const BATTERY_REFRESH_DEBOUNCE: Duration = Duration::from_millis(500);
 /// Restarts of an aborted watcher (delay grows linearly).
 const MAX_RESTARTS: u32 = 5;
 const RESTART_DELAY: Duration = Duration::from_secs(5);
@@ -95,6 +96,10 @@ impl BluetoothService {
             })
             .map_err(|e| windows::core::Error::new(E_FAIL, format!("bluetooth thread: {e}")))?;
         Ok(Self { tx, done, thread: Some(thread) })
+    }
+
+    pub fn watch_batteries(&self, on: bool) -> bool {
+        self.tx.send(Msg::WatchBatteries(on)).is_ok()
     }
 }
 
@@ -207,6 +212,7 @@ enum Msg {
     Changed { gen: u32, kind: Kind, id: String, connected: bool, at: Instant },
     Enumerated { gen: u32, kind: Kind },
     Stopped { gen: u32, kind: Kind, aborted: bool },
+    WatchBatteries(bool),
     Shutdown,
 }
 
@@ -404,6 +410,8 @@ struct Worker {
     /// Endpoint id -> device key.
     keys: HashMap<String, String>,
     slots: [Slot; 2],
+    battery_watch: bool,
+    battery_refresh: Option<Instant>,
 }
 
 /// COM apartment membership for the current thread.
@@ -433,12 +441,22 @@ fn run(sink: EventSink, tx: Sender<Msg>, rx: Receiver<Msg>) {
     // Declared first so it is dropped last, after every WinRT object.
     let com = ComApartment::enter_mta();
     if !com.initialized {
+        sink.send(AppEvent::WirelessBatteriesUnavailable);
         return;
     }
-    let mut w = Worker { sink, tx, devices: HashMap::new(), keys: HashMap::new(), slots: Default::default() };
+    let mut w = Worker {
+        sink,
+        tx,
+        devices: HashMap::new(),
+        keys: HashMap::new(),
+        slots: Default::default(),
+        battery_watch: false,
+        battery_refresh: None,
+    };
     let started = Kind::ALL.iter().filter(|k| w.start_watch(**k)).count();
     if started == 0 {
         crate::pwarn!("bluetooth: no device watcher could start; pop-ups disabled");
+        w.sink.send(AppEvent::WirelessBatteriesUnavailable);
         return;
     }
 
@@ -500,7 +518,7 @@ impl Worker {
     fn next_deadline(&self) -> Option<Instant> {
         let devices = self.devices.values().filter_map(|d| d.due);
         let restarts = self.slots.iter().filter_map(|s| s.restart_at);
-        devices.chain(restarts).min()
+        devices.chain(restarts).chain(self.battery_refresh).min()
     }
 
     fn handle(&mut self, msg: Msg) {
@@ -517,12 +535,19 @@ impl Worker {
                 if self.live(kind, gen).is_some() {
                     self.slots[kind.index()].enumerated = true;
                     crate::pinfo!("bluetooth: {} watcher ready", kind.label());
+                    if self.battery_watch && self.slots.iter().filter(|slot| slot.watch.is_some()).all(|slot| slot.enumerated) {
+                        self.battery_refresh = Some(Instant::now());
+                    }
                 }
             }
             Msg::Stopped { gen, kind, aborted } => {
                 if self.live(kind, gen).is_some() {
                     self.on_stopped(kind, aborted);
                 }
+            }
+            Msg::WatchBatteries(on) => {
+                self.battery_watch = on;
+                self.battery_refresh = on.then(Instant::now);
             }
             Msg::Shutdown => {}
         }
@@ -566,6 +591,9 @@ impl Worker {
         }
         self.keys.insert(seen.id, key.clone());
         self.transition(&key, was, seen.at, silent);
+        if self.battery_watch && !silent {
+            self.battery_refresh = Some(Instant::now() + BATTERY_REFRESH_DEBOUNCE);
+        }
     }
 
     /// Only for endpoints we already know (an unknown one that connects
@@ -577,6 +605,9 @@ impl Worker {
         let Some(e) = dev.endpoints.iter_mut().find(|e| e.id == id) else { return };
         e.connected = connected;
         self.transition(&key, was, at, silent);
+        if self.battery_watch && !silent {
+            self.battery_refresh = Some(Instant::now() + BATTERY_REFRESH_DEBOUNCE);
+        }
     }
 
     fn on_stopped(&mut self, kind: Kind, aborted: bool) {
@@ -606,6 +637,9 @@ impl Worker {
             }
         }
 
+        if self.battery_watch {
+            self.battery_refresh = Some(Instant::now());
+        }
         self.schedule_restart(kind);
     }
 
@@ -645,6 +679,30 @@ impl Worker {
                 }
             }
         }
+        if self.battery_watch && self.battery_refresh.is_some_and(|at| at <= now) {
+            // Once a minute, only while the Wireless page is open: GATT may
+            // ask the device for a reading, and Windows doesn't report every
+            // peripheral's level-change notification.
+            self.battery_refresh = Some(now + Duration::from_secs(60));
+            self.read_wireless_batteries();
+        }
+    }
+
+    fn read_wireless_batteries(&self) {
+        let deadline = Instant::now() + LOOKUP_BUDGET;
+        let mut readings: Vec<_> = self
+            .devices
+            .values()
+            .filter(|device| device.connected())
+            .map(|device| {
+                let name = if device.name.is_empty() { FALLBACK_NAME.to_string() } else { device.name.clone() };
+                let snapshot = Snapshot { container: device.container, endpoints: device.endpoints.clone(), audio: device.audio };
+                (name, snapshot)
+            })
+            .map(|(name, snapshot)| crate::state::WirelessBattery { name, percent: battery_level(&snapshot, deadline) })
+            .collect();
+        readings.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        self.sink.send(AppEvent::WirelessBatteries(readings));
     }
 
     /// Look up details (bounded) and send the pop-up event.
@@ -702,6 +760,17 @@ fn describe(dev: &Snapshot, connected: bool) -> (Option<bool>, Option<u8>) {
         }
     }
     (audio, battery)
+}
+
+/// Read a connected peripheral's battery without restricting it to audio gear.
+fn battery_level(dev: &Snapshot, deadline: Instant) -> Option<u8> {
+    if let Some(container) = dev.container {
+        if let Some(level) = pnp_battery(&container, deadline) {
+            return Some(level);
+        }
+    }
+    let endpoint = dev.endpoints.iter().find(|e| e.kind == Kind::Le && e.connected)?;
+    le_probe(&endpoint.id, true, false, deadline).battery
 }
 
 /// `Some(true)` if any endpoint's class says audio, `Some(false)` if every
