@@ -1,11 +1,11 @@
-# Microsoft Store listing: Oyenza Studio
+# Microsoft Store listing: Hineko
 
 Text to paste into Partner Center. The package itself comes from the `store` workflow (artifact `oyenza-studio-msix`).
 
 ## Before the first upload
 
 1. Create the free developer account at [storedeveloper.microsoft.com](https://storedeveloper.microsoft.com).
-2. In Partner Center, reserve the name **Oyenza Studio**.
+2. In Partner Center, reserve the name **Hineko**.
 3. Open **Product identity** and copy three values into `tools/make_msix.ps1`: `Package/Identity/Name` (IdentityName), `Package/Identity/Publisher` (Publisher, starts with `CN=`) and `Package/Properties/PublisherDisplayName`. The Store refuses a package whose identity differs.
 4. Push. The `store` workflow builds `Oyenza-Studio-<version>.msix` with those values.
 
@@ -29,7 +29,7 @@ A living notch for Windows. A small black island at the top of your screen shows
 
 **Description**
 
-Oyenza Studio puts a small black island at the top of your screen. It shows what's happening (music, a focus timer, volume, headphones connecting), and when you point at it, it opens into a set of quick pages.
+Hineko puts a small black island at the top of your screen. It shows what's happening (music, a focus timer, volume, headphones connecting), and when you point at it, it opens into a set of quick pages.
 
 While collapsed, the island shows album art and an equalizer while music plays, a focus-timer countdown, and pop-ups for volume, charging and Bluetooth headsets with their battery level.
 
@@ -80,8 +80,8 @@ Category: utility/productivity. No violence, sexual content, gambling or purchas
 
 ## Notes for certification
 
-> Oyenza Studio is a desktop app that draws a small "island" at the top centre of the primary screen. No sign-in is needed. Point at the top centre of the screen (or click the island) to open it. Play music in any app that uses Windows media controls (Spotify, Edge) to see the music page and synced lyrics. Lyrics need an internet connection; everything else works offline. Phone drop (Shelf › Phone) serves a page on the local network only while its panel is open, for a phone on the same Wi-Fi. Pair a phone (same panel) lets a paired phone reach the PC from other networks through drop.oyenza.com; with no paired phone the app makes no such connection. "Start with Windows" is the package's startup task (TaskId PoniStartup); users can turn it off from the tray icon's menu or in Settings > Apps > Startup. The optional Glass theme (Settings in the island, or the tray menu: Theme > Glass) copies the part of the screen behind the island's window with DXGI Desktop Duplication so it can draw it as glass (not while the island is hidden or the PC is locked); the copy stays in memory, each new copy replaces the last, and it is never saved or sent, and while the theme is on the island's window is excluded from screen capture (SetWindowDisplayAffinity with WDA_EXCLUDEFROMCAPTURE). Add-ons (the + tab) are off until the user switches one on; then the app downloads that add-on's data files (for Prayer times: a place list in JSON and an AAC audio file, no code) from the project's GitHub releases and checks each against a SHA-256 built into the app. Prayer times looks cities outside Indonesia up as small text files from studio.oyenza.com (the project's website): the ones whose names start with the two letters typed in its place picker, or the ones in the 5-degree squares around the PC's location. It uses the location capability, only while it is on, to pick the nearest city through Windows.Devices.Geolocation; the position is used on the device and never stored or sent.
+> Hineko is a desktop app that draws a small "island" at the top centre of the primary screen. No sign-in is needed. Point at the top centre of the screen (or click the island) to open it. Play music in any app that uses Windows media controls (Spotify, Edge) to see the music page and synced lyrics. Lyrics need an internet connection; everything else works offline. Phone drop (Shelf › Phone) serves a page on the local network only while its panel is open, for a phone on the same Wi-Fi. Pair a phone (same panel) lets a paired phone reach the PC from other networks through drop.oyenza.com; with no paired phone the app makes no such connection. "Start with Windows" is the package's startup task (TaskId PoniStartup); users can turn it off from the tray icon's menu or in Settings > Apps > Startup. The optional Glass theme (Settings in the island, or the tray menu: Theme > Glass) copies the part of the screen behind the island's window with DXGI Desktop Duplication so it can draw it as glass (not while the island is hidden or the PC is locked); the copy stays in memory, each new copy replaces the last, and it is never saved or sent, and while the theme is on the island's window is excluded from screen capture (SetWindowDisplayAffinity with WDA_EXCLUDEFROMCAPTURE). Add-ons (the + tab) are off until the user switches one on; then the app downloads that add-on's data files (for Prayer times: a place list in JSON and an AAC audio file, no code) from the project's GitHub releases and checks each against a SHA-256 built into the app. Prayer times looks cities outside Indonesia up as small text files from studio.oyenza.com (the project's website): the ones whose names start with the two letters typed in its place picker, or the ones in the 5-degree squares around the PC's location. It uses the location capability, only while it is on, to pick the nearest city through Windows.Devices.Geolocation; the position is used on the device and never stored or sent.
 
 **runFullTrust justification**
 
-> Oyenza Studio is a Win32 desktop app (Rust, Direct2D). It needs full trust for its always-on-top layered window at the top of the screen, the system volume and media session controls, the clipboard listener for clipboard history, and drag and drop of files to and from the island.
+> Hineko is a Win32 desktop app (Rust, Direct2D). It needs full trust for its always-on-top layered window at the top of the screen, the system volume and media session controls, the clipboard listener for clipboard history, and drag and drop of files to and from the island.

@@ -43,7 +43,7 @@ const MONTH_LONG: [&str; 12] = ["January", "February", "March", "April", "May", 
 const INITIALS: [&str; 7] = ["M", "T", "W", "T", "F", "S", "S"];
 
 /// Where oyenza.app switches the apps on and agrees to the weeks (Connected
-/// apps › Oyenza Studio), opened at Studio's switches.
+/// apps › Hineko), opened at Studio's switches.
 const APPS_URL: &str = "https://oyenza.app/settings/integrations?show=studio";
 
 /// [`APPS_URL`] naming the app asked for: connected there, it switches on for

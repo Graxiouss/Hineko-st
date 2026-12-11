@@ -108,7 +108,7 @@ PY
 # reading them asks nobody, in the first keychain of the search list (the
 # signing check puts its own there alone), where the reader's search finds
 # them. The app checks them only with PONI_SMOKE_KEYCHAIN.
-kc_service="Oyenza Studio smoke"
+kc_service="Hineko smoke"
 kc_file=$(security list-keychains -d user | head -1 | sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//')
 security delete-generic-password -s "$kc_service" -a absent > /dev/null 2>&1
 if security add-generic-password -U -s "$kc_service" -a plain -w '{"claudeAiOauth":{"accessToken":"test-token"}}' "$kc_file" \

@@ -77,7 +77,7 @@ pub struct Addon {
     /// The release that holds this version of the files.
     pub tag: &'static str,
     pub files: &'static [AddonFile],
-    /// Part of Oyenza Studio Pro: it works only for an Oyenza account the
+    /// Part of Hineko Pro: it works only for an Oyenza account the
     /// server says has Pro (`GET /island/pro`; `AppState::pro`).
     pub pro: bool,
 }
@@ -135,7 +135,7 @@ pub const PRAYER_TIMES: Addon = Addon {
 /// The Japanese readings add-on's dictionary file (`romanize::JaDict`).
 pub const JA_READINGS_FILE: &str = "ja-readings.dic.zst";
 
-/// Japanese readings: Oyenza Studio's own reading dictionary, for romaji under
+/// Japanese readings: Hineko's own reading dictionary, for romaji under
 /// kanji on Macs and on PCs where Windows has no Japanese reading data (most
 /// PCs outside Japan). Only people who play Japanese songs need it: the first
 /// song whose kanji go unread switches it on ([`ja_switches_on`], once;

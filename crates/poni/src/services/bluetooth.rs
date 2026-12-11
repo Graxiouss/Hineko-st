@@ -22,6 +22,7 @@
 //! watchers restart, or the Wireless page asks for its minute-spaced refresh.
 
 use crate::events::{AppEvent, EventSink};
+use crate::state::WirelessAccessory;
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
@@ -60,7 +61,9 @@ const PKEY_BATTERY: &str = "{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2";
 const PKEY_CONTAINER: &str = "System.Devices.Aep.ContainerId";
 const PKEY_CONNECTED: &str = "System.Devices.Aep.IsConnected";
 const PKEY_COD_MAJOR: &str = "System.Devices.Aep.Bluetooth.Cod.Major";
+const PKEY_COD_MINOR: &str = "System.Devices.Aep.Bluetooth.Cod.Minor";
 const PKEY_LE_CATEGORY: &str = "System.Devices.Aep.Bluetooth.Le.Appearance.Category";
+const PKEY_LE_SUBCATEGORY: &str = "System.Devices.Aep.Bluetooth.Le.Appearance.Subcategory";
 
 /// Added to Windows' own "connected" filters. Something that was never paired
 /// with this PC (a phone or laptop nearby, a tracker) can turn up as a
@@ -165,12 +168,27 @@ impl Kind {
         }
     }
 
+    fn subclass_key(self) -> &'static str {
+        match self {
+            Kind::Classic => PKEY_COD_MINOR,
+            Kind::Le => PKEY_LE_SUBCATEGORY,
+        }
+    }
+
     /// Extra watcher properties, from most to least ambitious (older builds
     /// may reject a property name; then we retry with fewer).
     fn property_sets(self) -> [&'static [&'static str]; 3] {
         match self {
-            Kind::Classic => [&[PKEY_CONTAINER, PKEY_CONNECTED, PKEY_COD_MAJOR], &[PKEY_CONTAINER, PKEY_CONNECTED], &[]],
-            Kind::Le => [&[PKEY_CONTAINER, PKEY_CONNECTED, PKEY_LE_CATEGORY], &[PKEY_CONTAINER, PKEY_CONNECTED], &[]],
+            Kind::Classic => [
+                &[PKEY_CONTAINER, PKEY_CONNECTED, PKEY_COD_MAJOR, PKEY_COD_MINOR],
+                &[PKEY_CONTAINER, PKEY_CONNECTED, PKEY_COD_MAJOR],
+                &[PKEY_CONTAINER, PKEY_CONNECTED],
+            ],
+            Kind::Le => [
+                &[PKEY_CONTAINER, PKEY_CONNECTED, PKEY_LE_CATEGORY, PKEY_LE_SUBCATEGORY],
+                &[PKEY_CONTAINER, PKEY_CONNECTED, PKEY_LE_CATEGORY],
+                &[PKEY_CONTAINER, PKEY_CONNECTED],
+            ],
         }
     }
 }
@@ -183,6 +201,7 @@ struct Seen {
     container: Option<GUID>,
     /// CoD major class (classic) or appearance category (LE).
     class_hint: Option<u32>,
+    class_minor_hint: Option<u32>,
     at: Instant,
 }
 
@@ -201,6 +220,7 @@ impl Seen {
             name,
             container: props.as_ref().and_then(|p| prop_guid(p, PKEY_CONTAINER)).filter(usable_container),
             class_hint: prop_u(kind.class_key()).filter(|v| *v != 0),
+            class_minor_hint: prop_u(kind.subclass_key()).filter(|v| *v != 0),
             at: Instant::now(),
         })
     }
@@ -332,6 +352,7 @@ struct Endpoint {
     kind: Kind,
     connected: bool,
     class_hint: Option<u32>,
+    class_minor_hint: Option<u32>,
 }
 
 struct Device {
@@ -340,6 +361,7 @@ struct Device {
     endpoints: Vec<Endpoint>,
     /// Resolved once per device and remembered (also for the disconnect).
     audio: Option<bool>,
+    accessory: Option<WirelessAccessory>,
     /// Connection state last reported (or learned silently); a device never
     /// reported counts as disconnected.
     shown: bool,
@@ -573,9 +595,11 @@ impl Worker {
             container: None,
             endpoints: Vec::new(),
             audio: None,
+            accessory: None,
             shown: false,
             due: None,
         });
+        dev.accessory = None;
         let was = dev.connected();
         // Classic endpoints carry the user-facing name; LE names are a fallback.
         if !seen.name.is_empty() && (dev.name.is_empty() || seen.kind == Kind::Classic) {
@@ -586,8 +610,15 @@ impl Worker {
             Some(e) => {
                 e.connected = true;
                 e.class_hint = seen.class_hint.or(e.class_hint);
+                e.class_minor_hint = seen.class_minor_hint.or(e.class_minor_hint);
             }
-            None => dev.endpoints.push(Endpoint { id: seen.id.clone(), kind: seen.kind, connected: true, class_hint: seen.class_hint }),
+            None => dev.endpoints.push(Endpoint {
+                id: seen.id.clone(),
+                kind: seen.kind,
+                connected: true,
+                class_hint: seen.class_hint,
+                class_minor_hint: seen.class_minor_hint,
+            }),
         }
         self.keys.insert(seen.id, key.clone());
         self.transition(&key, was, seen.at, silent);
@@ -688,19 +719,15 @@ impl Worker {
         }
     }
 
-    fn read_wireless_batteries(&self) {
+    fn read_wireless_batteries(&mut self) {
         let deadline = Instant::now() + LOOKUP_BUDGET;
-        let mut readings: Vec<_> = self
-            .devices
-            .values()
-            .filter(|device| device.connected())
-            .map(|device| {
-                let name = if device.name.is_empty() { FALLBACK_NAME.to_string() } else { device.name.clone() };
-                let snapshot = Snapshot { container: device.container, endpoints: device.endpoints.clone(), audio: device.audio };
-                (name, snapshot)
-            })
-            .map(|(name, snapshot)| crate::state::WirelessBattery { name, percent: battery_level(&snapshot, deadline) })
-            .collect();
+        let mut readings = Vec::new();
+        for device in self.devices.values_mut().filter(|device| device.connected()) {
+            let name = if device.name.is_empty() { FALLBACK_NAME.to_string() } else { device.name.clone() };
+            let accessory = *device.accessory.get_or_insert_with(|| accessory_type(&name, &device.endpoints, device.audio, deadline));
+            let snapshot = Snapshot { container: device.container, endpoints: device.endpoints.clone(), audio: device.audio };
+            readings.push(crate::state::WirelessBattery { name, percent: battery_level(&snapshot, deadline), accessory });
+        }
         readings.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
         self.sink.send(AppEvent::WirelessBatteries(readings));
     }
@@ -730,6 +757,93 @@ impl Worker {
 
 // ---------------------------------------------------------------------------
 // Lookups (worker thread only; every wait is bounded).
+
+fn accessory_type(name: &str, endpoints: &[Endpoint], audio: Option<bool>, deadline: Instant) -> WirelessAccessory {
+    let named = WirelessAccessory::from_name(name);
+    if named != WirelessAccessory::Other {
+        return named;
+    }
+    if audio == Some(true) || audio_from_hints(endpoints) == Some(true) {
+        return WirelessAccessory::Headphones;
+    }
+
+    for endpoint in endpoints {
+        let Some(hint) = endpoint.class_hint else { continue };
+        if let Some(accessory) = accessory_from_class(endpoint.kind, hint, endpoint.class_minor_hint) {
+            return accessory;
+        }
+    }
+
+    for endpoint in endpoints.iter().filter(|endpoint| endpoint.connected) {
+        let accessory = match endpoint.kind {
+            Kind::Classic => classic_accessory_type(&endpoint.id, deadline),
+            Kind::Le => le_accessory_type(&endpoint.id, deadline),
+        };
+        if let Some(accessory) = accessory {
+            return accessory;
+        }
+    }
+    WirelessAccessory::Other
+}
+
+fn accessory_from_class(kind: Kind, category: u32, subcategory: Option<u32>) -> Option<WirelessAccessory> {
+    if is_audio_class(kind, category) {
+        return Some(match (kind, subcategory) {
+            (Kind::Classic, Some(5)) => WirelessAccessory::Speaker,
+            _ => WirelessAccessory::Headphones,
+        });
+    }
+    match kind {
+        Kind::Classic => {
+            let (major, raw_minor) = if category > 0x1f { ((category >> 8) & 0x1f, (category >> 2) & 0x3f) } else { (category, 0) };
+            let minor = subcategory.unwrap_or(raw_minor);
+            match major {
+                2 => Some(WirelessAccessory::Phone),
+                5 => match minor {
+                    1 | 2 | 3 => Some(WirelessAccessory::Gamepad),
+                    0x10 | 0x30 => Some(WirelessAccessory::Keyboard),
+                    0x20 => Some(WirelessAccessory::Mouse),
+                    _ => None,
+                },
+                7 if minor == 1 => Some(WirelessAccessory::Watch),
+                _ => None,
+            }
+        }
+        Kind::Le => match category {
+            0x02 => Some(WirelessAccessory::Phone),
+            0x03 | 0x04 => Some(WirelessAccessory::Watch),
+            0x0f => match subcategory {
+                Some(1) => Some(WirelessAccessory::Keyboard),
+                Some(2) => Some(WirelessAccessory::Mouse),
+                Some(3 | 4) => Some(WirelessAccessory::Gamepad),
+                _ => None,
+            },
+            _ => None,
+        },
+    }
+}
+
+fn classic_accessory_type(id: &str, deadline: Instant) -> Option<WirelessAccessory> {
+    let device = wait(deadline, || BluetoothDevice::FromIdAsync(&HSTRING::from(id)))?;
+    let accessory = device.ClassOfDevice().ok().and_then(|class| {
+        let major = class.MajorClass().ok()?.0 as u32;
+        let minor = class.MinorClass().ok()?.0 as u32;
+        accessory_from_class(Kind::Classic, major, Some(minor))
+    });
+    let _ = device.Close();
+    accessory
+}
+
+fn le_accessory_type(id: &str, deadline: Instant) -> Option<WirelessAccessory> {
+    let device = wait(deadline, || BluetoothLEDevice::FromIdAsync(&HSTRING::from(id)))?;
+    let accessory = device.Appearance().ok().and_then(|appearance| {
+        let category = u32::from(appearance.Category().ok()?);
+        let subcategory = u32::from(appearance.SubCategory().ok()?);
+        accessory_from_class(Kind::Le, category, Some(subcategory))
+    });
+    let _ = device.Close();
+    accessory
+}
 
 /// `(audio, battery)` for a report. Battery only for connects.
 fn describe(dev: &Snapshot, connected: bool) -> (Option<bool>, Option<u8>) {
@@ -981,11 +1095,19 @@ mod tests {
     use super::*;
 
     fn endpoint(kind: Kind, connected: bool, class_hint: Option<u32>) -> Endpoint {
-        Endpoint { id: format!("{kind:?}"), kind, connected, class_hint }
+        Endpoint { id: format!("{kind:?}"), kind, connected, class_hint, class_minor_hint: None }
     }
 
     fn headset() -> Device {
-        Device { name: "Sound Buds".into(), container: None, endpoints: vec![endpoint(Kind::Classic, false, Some(4))], audio: None, shown: false, due: None }
+        Device {
+            name: "Sound Buds".into(),
+            container: None,
+            endpoints: vec![endpoint(Kind::Classic, false, Some(4))],
+            audio: None,
+            accessory: None,
+            shown: false,
+            due: None,
+        }
     }
 
     /// What `tick` does at `now` with a settled change: report it (which
@@ -1081,6 +1203,27 @@ mod tests {
         // that says nothing at all may be one, so it still pops up.
         assert_eq!(audio_from_hints(&[endpoint(Kind::Le, true, None), endpoint(Kind::Classic, true, Some(4))]), Some(true));
         assert_eq!(one(Kind::Le, None), None);
+    }
+
+    #[test]
+    fn accessory_type_uses_windows_device_class_hints() {
+        let with_hint = |kind, hint| endpoint(kind, true, Some(hint));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        assert_eq!(accessory_type("Bluetooth device", &[with_hint(Kind::Classic, 4)], None, deadline), WirelessAccessory::Headphones);
+        assert_eq!(accessory_type("Bluetooth device", &[with_hint(Kind::Classic, 2)], None, deadline), WirelessAccessory::Phone);
+        assert_eq!(accessory_type("Bluetooth device", &[with_hint(Kind::Classic, 0x0540)], None, deadline), WirelessAccessory::Keyboard);
+        assert_eq!(accessory_type("Bluetooth device", &[with_hint(Kind::Classic, 0x0580)], None, deadline), WirelessAccessory::Mouse);
+        assert_eq!(accessory_type("Bluetooth device", &[with_hint(Kind::Classic, 0x0508)], None, deadline), WirelessAccessory::Gamepad);
+        assert_eq!(accessory_type("Bluetooth device", &[with_hint(Kind::Le, 0x03)], None, deadline), WirelessAccessory::Watch);
+        assert_eq!(accessory_type("Bluetooth device", &[with_hint(Kind::Le, 0x02)], None, deadline), WirelessAccessory::Phone);
+
+        let le_hid = |subcategory| {
+            let mut endpoint = endpoint(Kind::Le, true, Some(0x0f));
+            endpoint.class_minor_hint = Some(subcategory);
+            endpoint
+        };
+        assert_eq!(accessory_type("Bluetooth device", &[le_hid(1)], None, deadline), WirelessAccessory::Keyboard);
+        assert_eq!(accessory_type("Bluetooth device", &[le_hid(2)], None, deadline), WirelessAccessory::Mouse);
     }
 
     #[test]

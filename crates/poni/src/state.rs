@@ -108,6 +108,46 @@ pub struct PowerState {
 pub struct WirelessBattery {
     pub name: String,
     pub percent: Option<u8>,
+    pub accessory: WirelessAccessory,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WirelessAccessory {
+    Headphones,
+    Mouse,
+    Keyboard,
+    Watch,
+    Gamepad,
+    Phone,
+    Speaker,
+    #[default]
+    Other,
+}
+
+impl WirelessAccessory {
+    pub fn from_name(name: &str) -> Self {
+        let name = name.to_ascii_lowercase();
+        if ["headphone", "headset", "earbud", "earphone", "airpod", "buds"].iter().any(|word| name.contains(word)) {
+            Self::Headphones
+        } else if ["mouse", "mice", "trackpad", "trackball"].iter().any(|word| name.contains(word)) {
+            Self::Mouse
+        } else if ["keyboard", "keychron"].iter().any(|word| name.contains(word)) {
+            Self::Keyboard
+        } else if ["watch", "fitbit", "garmin"].iter().any(|word| name.contains(word)) {
+            Self::Watch
+        } else if ["gamepad", "controller", "joystick", "dualshock", "dualsense", "xbox", "joycon", "joy-con"]
+            .iter()
+            .any(|word| name.contains(word))
+        {
+            Self::Gamepad
+        } else if ["phone", "iphone", "android", "pixel"].iter().any(|word| name.contains(word)) {
+            Self::Phone
+        } else if ["speaker", "soundbar", "homepod"].iter().any(|word| name.contains(word)) {
+            Self::Speaker
+        } else {
+            Self::Other
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -185,7 +225,7 @@ pub enum NotifyAccess {
     /// Asked, and Windows came back without an answer (the question was
     /// closed, or never showed): ask again, or turn it on in Windows' settings.
     Unanswered,
-    /// Turned off for Oyenza Studio in Windows' settings.
+    /// Turned off for Hineko in Windows' settings.
     Denied,
     /// Windows lets it read them: new ones show on the island.
     Allowed,
@@ -387,7 +427,7 @@ pub struct PageUiState {
     pub addon_about: Option<&'static str>,
 }
 
-/// Whether Windows lets Oyenza Studio read a game's frames. Its event tracing
+/// Whether Windows lets Hineko read a game's frames. Its event tracing
 /// is open to admins and to the Performance Log Users group; the one-time
 /// OK adds the account to that group, which counts from the next sign-in.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -513,7 +553,7 @@ pub enum Locate {
     /// Away from Kemenag's places, and the cities around couldn't be looked
     /// up (offline): the place stays as it was.
     Offline,
-    /// Windows' location is off, or not allowed for Oyenza Studio.
+    /// Windows' location is off, or not allowed for Hineko.
     Denied,
     /// Windows couldn't tell where the PC is.
     Unknown,

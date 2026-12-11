@@ -1,6 +1,6 @@
 # Creator links
 
-Every creator who makes videos about Oyenza Studio gets a short address to say and to put in their bio:
+Every creator who makes videos about Hineko gets a short address to say and to put in their bio:
 **studio.oyenza.com/&lt;code&gt;**, for example studio.oyenza.com/budi.
 
 The address is a tiny page that forwards to the landing page with the creator's tags:

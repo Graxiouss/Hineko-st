@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build "Oyenza Studio.app" and its DMG from Poni's Mac binaries. Runs on a Mac (lipo, codesign, hdiutil).
+# Build "Hineko.app" and its DMG from Poni's Mac binaries. Runs on a Mac (lipo, codesign, hdiutil).
 #
 #   tools/make_mac_app.sh <arm64 binary> <x86_64 binary | -> <OyenzaStudio.icns | -> <out dir>
 #
@@ -14,7 +14,7 @@ version="$(cargo metadata --no-deps --format-version 1 --manifest-path "$root/Ca
   | python3 -c 'import sys, json; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "poni"))')"
 
 mkdir -p "$out"
-app="$out/Oyenza Studio.app"
+app="$out/Hineko.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 

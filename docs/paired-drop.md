@@ -1,14 +1,14 @@
 # Paired phone drop
 
-Pair a phone with Oyenza Studio once, by scanning a QR code on the Shelf. After
+Pair a phone with Hineko once, by scanning a QR code on the Shelf. After
 that the phone finds the PC on any network (same Wi-Fi, another Wi-Fi, mobile
-data) whenever Oyenza Studio is running, and sends files straight onto the Shelf.
+data) whenever Hineko is running, and sends files straight onto the Shelf.
 
 Three parts work together:
 
 | Part | Where | What it does |
 |---|---|---|
-| Oyenza Studio | the PC (`crates/poni-core/src/pairdrop`, `crates/poni/src/services/pairdrop.rs`) | keeps the pairs, waits for phones through the meeting server, answers with a direct WebRTC link, saves the files |
+| Hineko | the PC (`crates/poni-core/src/pairdrop`, `crates/poni/src/services/pairdrop.rs`) | keeps the pairs, waits for phones through the meeting server, answers with a direct WebRTC link, saves the files |
 | Phone page | `server/public`, served at `https://drop.oyenza.com` | pairing, your PCs (online or offline), send, save Shelf files; installs to the Home Screen; joins Android's share sheet |
 | Meeting server | `server/drop-server.mjs` | tells a phone whether its PC is online and passes the two sides' connection details; hands out short-lived relay passes |
 
@@ -149,6 +149,6 @@ node server/drop-server.mjs --port 8797
 
 Put it behind HTTPS (the phone page needs a secure context). For the relay,
 set `TURN_KEY_ID` and `TURN_KEY_API_TOKEN` from a Cloudflare Realtime TURN key;
-without them, phones and PCs connect directly or not at all. Oyenza Studio reads
+without them, phones and PCs connect directly or not at all. Hineko reads
 the server address from the environment variable `PONI_DROP_SERVER`
 (default `https://drop.oyenza.com`).

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write latest.json, the file every copy of Oyenza Studio reads to learn that
+"""Write latest.json, the file every copy of Hineko reads to learn that
 a new version is out (docs/updates.md). The Website workflow publishes it as
 https://studio.oyenza.com/latest.json with every deploy.
 
@@ -99,7 +99,7 @@ def release(released):
 def headline(notes, version):
     """The notes' first bold line ("**Sing along from the closed island.**")."""
     m = re.search(r"\*\*(.+?)\*\*", notes or "", re.S)
-    text = " ".join(m.group(1).split()).rstrip(".") if m else f"Oyenza Studio {version}"
+    text = " ".join(m.group(1).split()).rstrip(".") if m else f"Hineko {version}"
     if len(text) > HEADLINE_MAX:
         text = text[: HEADLINE_MAX - 1].rsplit(" ", 1)[0].rstrip(",;:") + "…"
     return text
@@ -234,7 +234,7 @@ def main(argv):
         return
     key_id, signature = sign(text)
     feed = {
-        "about": "Oyenza Studio's update file. payload is signed (ECDSA P-256, SHA-256) with the key named by key; see docs/updates.md.",
+        "about": "Hineko's update file. payload is signed (ECDSA P-256, SHA-256) with the key named by key; see docs/updates.md.",
         "payload": text,
         "signature": signature,
         "key": key_id,

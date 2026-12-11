@@ -1,6 +1,6 @@
-# Oyenza Studio brand files
+# Hineko brand files
 
-Oyenza Studio belongs to the Oyen family. Oyen is the orange cat of the Oyenza logo.
+Hineko belongs to the Oyen family. Oyen is the orange cat of the Oyenza logo.
 
 | File | What |
 |---|---|
