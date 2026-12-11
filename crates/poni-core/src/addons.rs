@@ -190,7 +190,7 @@ pub const SYSTEM: Addon = Addon {
 /// Wireless device batteries: readings from connected Bluetooth peripherals,
 /// refreshed only while its page is open.
 pub const WIRELESS_BATTERIES: Addon = Addon {
-    id: "wireless_batteries",
+    id: "wireless",
     title: "Wireless batteries",
     blurb: "Battery levels for connected Bluetooth devices.",
     mac_blurb: None,
@@ -619,7 +619,7 @@ mod tests {
     fn add_ons_are_listed_in_order_each_with_its_own_id() {
         // The Add-ons page's order: the free ones, then Studio Pro's.
         let ids: Vec<&str> = ALL.iter().map(|a| a.id).collect();
-        assert_eq!(ids, ["sholat", "ja", "script", "system", "wireless_batteries", "health", "stocks", "caffeine", "recorder", "ai", "notes", "ielts", "downloader"]);
+        assert_eq!(ids, ["sholat", "ja", "script", "system", "wireless", "health", "stocks", "caffeine", "recorder", "ai", "notes", "ielts", "downloader"]);
         for (i, a) in ALL.iter().enumerate() {
             // The key in settings.json and the folder's name.
             assert!(!a.id.is_empty() && a.id.bytes().all(|b| b.is_ascii_lowercase()), "{}", a.id);
